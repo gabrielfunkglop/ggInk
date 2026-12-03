@@ -322,7 +322,9 @@ namespace gInk
     /// </summary>
     public static class TabFade
     {
-        public static void Attach(TabControl tc, int ms = 200)
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+
+        public static void Attach(TabControl tc, int ms = 160)
         {
             Bitmap snap = null;
             Rectangle area = Rectangle.Empty;
@@ -330,7 +332,8 @@ namespace gInk
             {
                 if (snap != null) { snap.Dispose(); snap = null; }
                 Form f = tc.FindForm();
-                if (!Anim.Enabled || f == null || !f.Visible || f.WindowState == FormWindowState.Minimized || tc.SelectedTab == null)
+                if (!Anim.Enabled || f == null || !f.Visible || !f.IsHandleCreated || !IsWindowVisible(f.Handle)
+                    || f.WindowState == FormWindowState.Minimized || tc.SelectedTab == null)
                     return;
                 area = tc.RectangleToScreen(tc.DisplayRectangle);
                 if (area.Width <= 0 || area.Height <= 0) return;
@@ -347,36 +350,93 @@ namespace gInk
                 if (snap == null) return;
                 Bitmap img = snap;
                 snap = null;
-                Overlay ov = new Overlay(img);
-                ov.Bounds = area;
-                ov.Show(tc.FindForm());
+                Overlay ov = new Overlay(img, area);
+                ov.ShowOver(tc.FindForm());
                 tc.SelectedTab.Update();     // paint the new page under the overlay before fading
-                Anim.Run(ov, ov, ms, t => { if (!ov.IsDisposed) ov.Opacity = Math.Max(0, 0.99 * (1 - t)); },
-                         () => { ov.Close(); ov.Dispose(); img.Dispose(); });
+                Anim.Run(ov, ov, ms, t => ov.SetAlpha((byte)Math.Round(255 * (1 - t))),
+                         () => { ov.Close(); ov.Dispose(); });
             };
         }
 
+        /// <summary>
+        /// Click-through layered window showing the captured page. Its pixels are handed to Windows with
+        /// UpdateLayeredWindow before it is shown, so it never flashes an unpainted (light) frame.
+        /// </summary>
         private class Overlay : Form
         {
-            public Overlay(Bitmap img)
+            [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+            [StructLayout(LayoutKind.Sequential)] private struct SIZE { public int W, H; }
+            [StructLayout(LayoutKind.Sequential, Pack = 1)]
+            private struct BLENDFUNCTION { public byte Op, Flags, Alpha, Format; }
+            [DllImport("user32.dll", SetLastError = true)]
+            private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT dst, ref SIZE size, IntPtr hdcSrc,
+                                                           ref POINT src, int key, ref BLENDFUNCTION blend, int flags);
+            [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
+            [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+            [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
+            [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+            [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+            [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+            [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+
+            private readonly Rectangle area;
+            private IntPtr memDc, hBmp, oldBmp;
+
+            public Overlay(Bitmap img, Rectangle screenArea)
             {
+                area = screenArea;
                 FormBorderStyle = FormBorderStyle.None;
                 ShowInTaskbar = false;
                 StartPosition = FormStartPosition.Manual;
-                BackgroundImage = img;
-                BackgroundImageLayout = ImageLayout.None;
-                DoubleBuffered = true;
-                Opacity = 0.99;
+                BackColor = Theme.Bg;
+                Bounds = area;
+                IntPtr screen = GetDC(IntPtr.Zero);
+                memDc = CreateCompatibleDC(screen);
+                ReleaseDC(IntPtr.Zero, screen);
+                hBmp = img.GetHbitmap(Color.FromArgb(0));
+                oldBmp = SelectObject(memDc, hBmp);
+                img.Dispose();
             }
+
+            public void SetAlpha(byte alpha)
+            {
+                if (IsDisposed || !IsHandleCreated || memDc == IntPtr.Zero) return;
+                POINT dst = new POINT { X = area.X, Y = area.Y }, src = new POINT();
+                SIZE size = new SIZE { W = area.Width, H = area.Height };
+                BLENDFUNCTION blend = new BLENDFUNCTION { Op = 0, Flags = 0, Alpha = alpha, Format = 0 };
+                UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref size, memDc, ref src, 0, ref blend, 2 /*ULW_ALPHA*/);
+            }
+
+            public void ShowOver(Form owner)
+            {
+                Owner = owner;
+                CreateControl();
+                IntPtr h = Handle;
+                SetAlpha(255);
+                ShowWindow(h, 4 /*SW_SHOWNOACTIVATE*/);
+            }
+
             protected override bool ShowWithoutActivation { get { return true; } }
             protected override CreateParams CreateParams
             {
                 get
                 {
                     CreateParams cp = base.CreateParams;
-                    cp.ExStyle |= 0x08000000 /*NOACTIVATE*/ | 0x20 /*TRANSPARENT*/ | 0x80 /*TOOLWINDOW*/;
+                    cp.ExStyle |= 0x00080000 /*LAYERED*/ | 0x08000000 /*NOACTIVATE*/ | 0x20 /*TRANSPARENT*/ | 0x80 /*TOOLWINDOW*/;
                     return cp;
                 }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (memDc != IntPtr.Zero)
+                {
+                    SelectObject(memDc, oldBmp);
+                    DeleteDC(memDc);
+                    DeleteObject(hBmp);
+                    memDc = IntPtr.Zero;
+                }
+                base.Dispose(disposing);
             }
         }
     }

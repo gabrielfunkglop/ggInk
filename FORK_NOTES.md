@@ -4,7 +4,7 @@
 - `gabrielfunkglop/ggInk` is a fork of **ppInk** (`pubpub-zz/ppInk`), itself derived from gInk.
   On-screen annotation tool for Windows (mouse / pen with pressure / touch).
 - At clone time (2026-12-02) the fork was **identical to upstream** (0 ahead / 0 behind),
-  version **1.9.100** (`src/Properties/AssemblyInfo.cs`). Root namespace is still `gInk`; exe is `ppInk.exe`.
+  version **1.9.100** (`src/Properties/AssemblyInfo.cs`). Root namespace is still `gInk`; exe is `ggInk.exe` (AssemblyName; the project file is still `ppInk.csproj`).
 
 ## Git setup
 - Default branch: `master` (not `main`).
@@ -18,7 +18,7 @@
 |---|---|
 | `ppInk.sln`, `src/ppInk.csproj` | Old-style (non-SDK) C# WinForms project, .NET Framework **4.8**, C# 6+ syntax |
 | `src/` | All source + embedded images/icons (`.png`, `.ico`, `.resx`) |
-| `ppInk/` | **Runtime/distribution folder and build output** (`OutputPath=..\ppink\`). Holds third-party DLLs, ini configs, `lang/*.txt` translations, cliparts. The built `ppInk.exe` lands here (git-ignored). |
+| `ppInk/` | **Runtime/distribution folder and build output** (`OutputPath=..\ppink\`). Holds third-party DLLs, ini configs, `lang/*.txt` translations, cliparts. The built `ggInk.exe` lands here (git-ignored). |
 | `packages/` | NuGet (packages.config) — git-ignored, not restored; build uses the DLL copies in `ppInk/` instead |
 | `extra_doc/` | Docs for a "simplified" variant |
 | `changelog.txt`, `readme.md` | Upstream changelog and the (long) user manual |
@@ -46,7 +46,7 @@ and the in-box .NET Framework MSBuild 4.0 fails (C# 5 compiler, no `$""`). Use *
 & "<VS install dir>\MSBuild\Current\Bin\MSBuild.exe" src\ppInk.csproj -nologo -v:m -p:Configuration=Release -p:Platform=x64 "-p:ReferencePath=$PWD\ppInk" -p:PostBuildEvent=
 git checkout -- src/BuildTimestamp.cs
 ```
-- Output: `ppInk\ppInk.exe`.
+- Output: `ppInk\ggInk.exe`.
 - `ReferencePath=ppInk` lets SharpDX/GameOverlay resolve from `ppInk\` since `packages\` is not restored.
 - `PostBuildEvent=` skips `buildSimplifiedVersion.bat` (which rebuilds a "small" variant into `ppinks\`).
 - The PreBuildEvent rewrites the tracked `src/BuildTimestamp.cs` on every build — revert it, don't commit it.
@@ -63,7 +63,12 @@ tests\bin\ppInk.Tests.exe   # exit code 0 = all passed
 ```
 
 ## Installing
-- Portable app, no installer: copy the `ppInk\` folder somewhere **user-writable** (config ini files live next to the exe) and add a shortcut to `ppInk.exe`.
-- Single-instance: a second launch exits silently. To reinstall after a build, close ppInk (tray icon → exit) first, then copy `ppInk\*` over the install folder.
-  Copying everything overwrites `config.ini`/`pens.ini`/`hotkeys.ini` — skip those to keep your settings.
+Run `install.cmd` (or `powershell -ExecutionPolicy Bypass -File install.ps1`) from the repo root. It builds
+Release x64 (MSBuild found with vswhere, or `-MSBuild <path>`), closes a running ggInk/ppInk, copies `ppInk\` to
+`%LOCALAPPDATA%\Programs\ggInk` and creates the Start Menu shortcut `ggInk`. Options: `-SkipBuild`, `-InstallDir`,
+`-Desktop`, `-Launch`. Afterwards revert `src/BuildTimestamp.cs` (see Building).
+- Portable app: config ini files live next to the exe. The installer keeps an existing `config.ini`/`pens.ini`/`hotkeys.ini`
+  and appends keys added since (with their default values), so new options show up in an old config. It carries the
+  ini files over once from an older `%LOCALAPPDATA%\Programs\ppInk` install and removes the old `ppInk` shortcut.
+- Single-instance: a second launch exits silently, which is why the installer closes the running app first.
 - Known upstream issue: Windows 24H2+ Microsoft.Ink regression → `ppInk\install_microsoft_ink_dll.bat` (admin).

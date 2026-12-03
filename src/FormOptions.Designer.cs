@@ -104,7 +104,7 @@ namespace gInk
             this.hiPenWidthPlus = new gInk.HotkeyInputBox();
             this.lbHkFadingToggle = new System.Windows.Forms.Label();
             this.hiFadingToggle = new gInk.HotkeyInputBox();
-            this.SnapInPointerGrp = new System.Windows.Forms.GroupBox();
+            this.SnapInPointerGrp = new gInk.DarkGroupBox();
             this.SnapInPointerTwiceCb = new System.Windows.Forms.ComboBox();
             this.SnapInPointerHoldCb = new System.Windows.Forms.ComboBox();
             this.SnapInPointerLbl = new System.Windows.Forms.Label();
@@ -152,7 +152,7 @@ namespace gInk
             this.hiUndo = new gInk.HotkeyInputBox();
             this.hiEraser = new gInk.HotkeyInputBox();
             this.hiGlobal = new gInk.HotkeyInputBox();
-            this.DashStyleGrp = new System.Windows.Forms.GroupBox();
+            this.DashStyleGrp = new gInk.DarkGroupBox();
             this.panel6 = new System.Windows.Forms.Panel();
             this.panel5 = new System.Windows.Forms.Panel();
             this.panel4 = new System.Windows.Forms.Panel();
@@ -188,7 +188,7 @@ namespace gInk
             this.LblFileName = new System.Windows.Forms.Label();
             this.FfmegFileNameTxt = new System.Windows.Forms.TextBox();
             this.CreateM3u = new System.Windows.Forms.CheckBox();
-            this.M3UOptions = new System.Windows.Forms.GroupBox();
+            this.M3UOptions = new gInk.DarkGroupBox();
             this.NoEditM3UIndexCb = new System.Windows.Forms.CheckBox();
             this.UndockOnM3UIndexCb = new System.Windows.Forms.CheckBox();
             this.hiCreateM3UIndex = new gInk.HotkeyInputBox();
@@ -205,7 +205,7 @@ namespace gInk
             this.ZoomHeightEd = new System.Windows.Forms.TextBox();
             this.label1 = new System.Windows.Forms.Label();
             this.ZoomWidthEd = new System.Windows.Forms.TextBox();
-            this.ZoomBox = new System.Windows.Forms.GroupBox();
+            this.ZoomBox = new gInk.DarkGroupBox();
             this.ToolbarOrientationBtn = new System.Windows.Forms.Button();
             this.cbLoadSaveEnabled = new System.Windows.Forms.CheckBox();
             this.DefTagLbl = new System.Windows.Forms.Label();
@@ -216,7 +216,7 @@ namespace gInk
             this.ClipartsSelBtn = new System.Windows.Forms.Button();
             this.AltTabActivateCb = new System.Windows.Forms.CheckBox();
             this.ToolBarColorLbl = new System.Windows.Forms.Label();
-            this.BoardBx = new System.Windows.Forms.GroupBox();
+            this.BoardBx = new gInk.DarkGroupBox();
             this.BoardAtOpenCombo = new System.Windows.Forms.ComboBox();
             this.BoardCustColorLbl = new System.Windows.Forms.Label();
             this.panel2 = new System.Windows.Forms.Panel();
@@ -244,7 +244,7 @@ namespace gInk
             this.StartFoldedCb = new System.Windows.Forms.CheckBox();
             this.tbSnapFileTemplate = new System.Windows.Forms.TextBox();
             this.MagnetAngleEd = new System.Windows.Forms.TextBox();
-            this.SpotLightBox = new System.Windows.Forms.GroupBox();
+            this.SpotLightBox = new gInk.DarkGroupBox();
             this.SpotOnAltCb = new System.Windows.Forms.CheckBox();
             this.SpotRadTb = new System.Windows.Forms.TextBox();
             this.SpotRadLbl = new System.Windows.Forms.Label();
@@ -252,7 +252,7 @@ namespace gInk
             this.SwapSnapsBehviorsCb = new System.Windows.Forms.CheckBox();
             this.ColorPickerEnaCb = new System.Windows.Forms.CheckBox();
             this.MeasureEnabledCb = new System.Windows.Forms.CheckBox();
-            this.MeasurementBox = new System.Windows.Forms.GroupBox();
+            this.MeasurementBox = new gInk.DarkGroupBox();
             this.MeasureWhileDrawing = new System.Windows.Forms.CheckBox();
             this.Measure2DigEd = new System.Windows.Forms.TextBox();
             this.label3 = new System.Windows.Forms.Label();
@@ -266,7 +266,7 @@ namespace gInk
             this.APIRestEd = new System.Windows.Forms.TextBox();
             this.ActivateDbgWinBtn = new System.Windows.Forms.Button();
             this.SubToolsBar_cb = new System.Windows.Forms.CheckBox();
-            this.ArrwGrp = new System.Windows.Forms.GroupBox();
+            this.ArrwGrp = new gInk.DarkGroupBox();
             this.NewArrowEditBtn = new System.Windows.Forms.Button();
             this.ArrHdAperture = new System.Windows.Forms.TextBox();
             this.ArrHdAptLbl = new System.Windows.Forms.Label();
@@ -3264,7 +3264,7 @@ namespace gInk
         private System.Windows.Forms.TextBox ZoomHeightEd;
         private System.Windows.Forms.Label label1;
         private System.Windows.Forms.TextBox ZoomWidthEd;
-        private System.Windows.Forms.GroupBox ZoomBox;
+        private gInk.DarkGroupBox ZoomBox;
         private System.Windows.Forms.Button ToolbarOrientationBtn;
         private System.Windows.Forms.CheckBox cbLoadSaveEnabled;
         private System.Windows.Forms.Label DefTagLbl;
@@ -3275,7 +3275,7 @@ namespace gInk
         private System.Windows.Forms.Button ClipartsSelBtn;
         private System.Windows.Forms.CheckBox AltTabActivateCb;
         private System.Windows.Forms.Label ToolBarColorLbl;
-        private System.Windows.Forms.GroupBox BoardBx;
+        private gInk.DarkGroupBox BoardBx;
         private System.Windows.Forms.ComboBox BoardAtOpenCombo;
         private System.Windows.Forms.Label BoardCustColorLbl;
         private System.Windows.Forms.Panel panel2;
@@ -3295,7 +3295,7 @@ namespace gInk
         private System.Windows.Forms.CheckBox cbWhiteIcon;
         private System.Windows.Forms.TextBox tbSnapPath;
         private System.Windows.Forms.TabPage tabPage1;
-        private System.Windows.Forms.GroupBox ArrwGrp;
+        private gInk.DarkGroupBox ArrwGrp;
         private System.Windows.Forms.TextBox ArrHdAperture;
         private System.Windows.Forms.Label ArrHdAptLbl;
         private System.Windows.Forms.TextBox ArrHdLength;
@@ -3333,7 +3333,7 @@ namespace gInk
         private System.Windows.Forms.Label lbcbPens;
         private System.Windows.Forms.TextBox FadingTimeEd;
         private System.Windows.Forms.CheckBox WidthAtPenSelCb;
-        private System.Windows.Forms.GroupBox SnapInPointerGrp;
+        private gInk.DarkGroupBox SnapInPointerGrp;
         private System.Windows.Forms.ComboBox SnapInPointerTwiceCb;
         private System.Windows.Forms.ComboBox SnapInPointerHoldCb;
         private System.Windows.Forms.Label SnapInPointerLbl;
@@ -3350,7 +3350,7 @@ namespace gInk
         private HotkeyInputBox hiPenWidthPlus;
         private System.Windows.Forms.CheckBox CaptStrokesOnlyCb;
         private System.Windows.Forms.CheckBox PensOnTwoLinesCb;
-        private System.Windows.Forms.GroupBox MeasurementBox;
+        private gInk.DarkGroupBox MeasurementBox;
         private System.Windows.Forms.Label Measuse1Lbl;
         private System.Windows.Forms.TextBox Measure2UnitEd;
         private System.Windows.Forms.TextBox Measure2ScaleEd;
@@ -3373,7 +3373,7 @@ namespace gInk
         private System.Windows.Forms.CheckBox SwapSnapsBehviorsCb;
         private System.Windows.Forms.Label lbHkLasso;
         private HotkeyInputBox hiLasso;
-        private System.Windows.Forms.GroupBox DashStyleGrp;
+        private gInk.DarkGroupBox DashStyleGrp;
         private System.Windows.Forms.Panel panel6;
         private System.Windows.Forms.Panel panel5;
         private System.Windows.Forms.Panel panel4;
@@ -3387,7 +3387,7 @@ namespace gInk
         private System.Windows.Forms.CheckBox CbHKRot_Dash;
         private System.Windows.Forms.CheckBox CbHKRot_Stroke;
         private System.Windows.Forms.CheckBox Click4StrokeCb;
-        private System.Windows.Forms.GroupBox SpotLightBox;
+        private gInk.DarkGroupBox SpotLightBox;
         private System.Windows.Forms.Panel SpotColorPnl;
         private System.Windows.Forms.Label SpotRadLbl;
         private System.Windows.Forms.CheckBox SpotOnAltCb;
@@ -3397,7 +3397,7 @@ namespace gInk
         private System.Windows.Forms.Label label2;
         private System.Windows.Forms.Label label4;
         private System.Windows.Forms.CheckBox CreateM3u;
-        private System.Windows.Forms.GroupBox M3UOptions;
+        private gInk.DarkGroupBox M3UOptions;
         private System.Windows.Forms.Label M3UIndexDefTextLbl;
         private System.Windows.Forms.TextBox M3UIndexDefaultTxt;
         private System.Windows.Forms.CheckBox M3UIndexOnUndockCb;

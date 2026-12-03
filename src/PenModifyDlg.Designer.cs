@@ -42,7 +42,7 @@
             this.pictureBox1 = new System.Windows.Forms.PictureBox();
             this.FadingCB = new System.Windows.Forms.CheckBox();
             this.StyleStrokeRd = new System.Windows.Forms.RadioButton();
-            this.DashStyleGrp = new System.Windows.Forms.GroupBox();
+            this.DashStyleGrp = new gInk.DarkGroupBox();
             this.panel6 = new System.Windows.Forms.Panel();
             this.panel5 = new System.Windows.Forms.Panel();
             this.panel4 = new System.Windows.Forms.Panel();
@@ -452,7 +452,7 @@
         private System.Windows.Forms.PictureBox pictureBox1;
         private System.Windows.Forms.CheckBox FadingCB;
         private System.Windows.Forms.RadioButton StyleStrokeRd;
-        private System.Windows.Forms.GroupBox DashStyleGrp;
+        private gInk.DarkGroupBox DashStyleGrp;
         private System.Windows.Forms.RadioButton StyleDashDotDotRd;
         private System.Windows.Forms.RadioButton StyleDotRd;
         private System.Windows.Forms.RadioButton StyleSolidRd;

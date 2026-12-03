@@ -280,6 +280,7 @@ namespace gInk
         public bool ButtonClick_For_LineStyle = false;
 
         public bool DirectX = true;
+        public int RedrawFps = 60;    // overlay frames per second while inking (FormDisplay.MinRedrawFps..MaxRedrawFps)
 
         /// <summary>Current tool, filling and Alt-temporary saved tool; see ToolState.</summary>
         public readonly ToolState ToolState = new ToolState();
@@ -643,7 +644,7 @@ namespace gInk
 		{
             FormCollection.Initializing = true;
             try { FormCollection.Hide(); FormCollection.tiSlide.Enabled = false; } catch { }
-            try { FormDisplay.Hide(); FormDisplay.timer1.Enabled = false; } catch { }
+            try { FormDisplay.Hide(); FormDisplay.timer1.Enabled = false; FormDisplay.StopRedrawPacer(); } catch { }
 			try { FormButtonHitter.Hide(); FormButtonHitter.timer1.Enabled = false; } catch { }
 
 

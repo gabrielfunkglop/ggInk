@@ -154,7 +154,7 @@ namespace gInk
             TransparentBrush = new SolidBrush(Color.Transparent);
             SemiTransparentBrush = new SolidBrush(Color.FromArgb(120, 255, 255, 255));
 
-            timer1.Enabled = true;
+            ApplyRedrawRate();   // starts the redraw pacer (timer1 stays off)
             ToTopMostThrough();
 
             if (Root.DirectX)
@@ -1172,6 +1172,63 @@ namespace gInk
 		}
 
         private bool MemoSpotLight = false;
+        /// <summary>Pixel rectangle covering a stroke (plus its pen width), clipped to the window.</summary>
+        private Rectangle StrokePixelBounds(Stroke st)
+        {
+            Rectangle b = st.GetBoundingBox();
+            Point p0 = b.Location, p1 = new Point(b.Right, b.Bottom);
+            Root.FormCollection.IC.Renderer.InkSpaceToPixel(gOneStrokeCanvus, ref p0);
+            Root.FormCollection.IC.Renderer.InkSpaceToPixel(gOneStrokeCanvus, ref p1);
+            int pad = (int)Root.HiMetricToPixel(st.DrawingAttributes.Width) + 8; // pen width, anti-aliasing and curve fitting overshoot
+            Rectangle r = Rectangle.FromLTRB(p0.X - pad, p0.Y - pad, p1.X + pad, p1.Y + pad);
+            r.Intersect(new Rectangle(0, 0, this.Width, this.Height));
+            return r;
+        }
+
+		public void UpdateFormDisplay(bool draw, bool prepared, Rectangle dirty)
+		{
+            // Partial update: only valid when OutCanvus is already prepared and nothing full-window (spotlight) is overlaid.
+            if (draw && prepared && !Root.FormCollection.SpotLightMode && !Root.FormCollection.SpotLightTemp && !MemoSpotLight
+                && UpdateLayeredWindowDirty(dirty))
+                return;
+            UpdateFormDisplay(draw, prepared);
+		}
+
+        private static IntPtr ulwBuffer = IntPtr.Zero;
+        private bool UpdateLayeredWindowDirty(Rectangle dirty)
+        {
+            // layout of the unmanaged buffer: POINT dst (0), SIZE (8), POINT src (16), BLENDFUNCTION (24), RECT dirty (28)
+            if (ulwBuffer == IntPtr.Zero)
+                ulwBuffer = Marshal.AllocHGlobal(48);
+            Marshal.WriteInt32(ulwBuffer, 0, this.Left);
+            Marshal.WriteInt32(ulwBuffer, 4, this.Top);
+            Marshal.WriteInt32(ulwBuffer, 8, this.Width);
+            Marshal.WriteInt32(ulwBuffer, 12, this.Height);
+            Marshal.WriteInt32(ulwBuffer, 16, 0);
+            Marshal.WriteInt32(ulwBuffer, 20, 0);
+            Marshal.WriteByte(ulwBuffer, 24, AC_SRC_OVER);
+            Marshal.WriteByte(ulwBuffer, 25, 0);
+            Marshal.WriteByte(ulwBuffer, 26, 255);
+            Marshal.WriteByte(ulwBuffer, 27, AC_SRC_ALPHA);
+            Marshal.WriteInt32(ulwBuffer, 28, dirty.Left);
+            Marshal.WriteInt32(ulwBuffer, 32, dirty.Top);
+            Marshal.WriteInt32(ulwBuffer, 36, dirty.Right);
+            Marshal.WriteInt32(ulwBuffer, 40, dirty.Bottom);
+
+            UPDATELAYEREDWINDOWINFO info = new UPDATELAYEREDWINDOWINFO();
+            info.cbSize = (uint)Marshal.SizeOf(typeof(UPDATELAYEREDWINDOWINFO));
+            info.hdcDst = IntPtr.Zero;
+            info.pptDst = ulwBuffer;
+            info.psize = ulwBuffer + 8;
+            info.hdcSrc = OutcanvusDc;
+            info.pptSrc = ulwBuffer + 16;
+            info.crKey = 0;
+            info.pblend = ulwBuffer + 24;
+            info.dwFlags = ULW_ALPHA;
+            info.prcDirty = ulwBuffer + 28;
+            return UpdateLayeredWindowIndirect(this.Handle, ref info);
+        }
+
 		public void UpdateFormDisplay(bool draw,bool prepared=false)
 		{
 			IntPtr screenDc = GetDC(IntPtr.Zero);
@@ -1232,6 +1289,156 @@ namespace gInk
 			ReleaseDC(IntPtr.Zero, screenDc);
         }
 
+        // While the toolbar is dragged, the strokes do not change: they are drawn once into this cache, and each
+        // frame only the area the toolbar left and the area it now covers are repainted and sent to the screen.
+        IntPtr dragCacheBmp = IntPtr.Zero, dragCacheDc = IntPtr.Zero;
+        Rectangle dragLastRect;
+
+        // ---- frame pacing ----------------------------------------------------------------------------
+        // A WinForms Timer cannot do arbitrary rates: Windows rounds it up to the ~15.6 ms system tick and
+        // never fires it faster than every 10 ms (USER_TIMER_MINIMUM), so 64 fps (or 100 with a raised timer
+        // resolution) was the ceiling. Instead a background thread waits on a high-resolution waitable timer
+        // and asks the UI thread for a frame; at most one frame is queued, so a slow frame drops the next one
+        // rather than piling them up in front of the pen input.
+        [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint uPeriod);
+        [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint uPeriod);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateWaitableTimerExW(IntPtr lpTimerAttributes, string lpTimerName, uint dwFlags, uint dwDesiredAccess);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetWaitableTimer(IntPtr hTimer, [In] ref long pDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, bool fResume);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr hObject);
+        const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x2;
+        const uint TIMER_ALL_ACCESS = 0x1F0003;
+
+        public const int MinRedrawFps = 10, MaxRedrawFps = 500;
+        System.Threading.Thread pacerThread;
+        volatile bool pacerRun;
+        int pacerPending;
+        MethodInvoker pacerFrame;
+
+        /// <summary>(Re)starts the overlay refresh at Root.RedrawFps frames per second.</summary>
+        public void ApplyRedrawRate()
+        {
+            StopRedrawPacer();
+            timer1.Enabled = false;   // replaced by the pacer while inking
+            double periodMs = 1000.0 / Math.Max(MinRedrawFps, Math.Min(MaxRedrawFps, Root.RedrawFps));
+            if (pacerFrame == null)
+                pacerFrame = () =>
+                {
+                    try { if (pacerRun) timer1_Tick(this, EventArgs.Empty); }
+                    finally { System.Threading.Interlocked.Exchange(ref pacerPending, 0); }
+                };
+            pacerRun = true;
+            pacerPending = 0;
+            pacerThread = new System.Threading.Thread(() => PacerLoop(periodMs));
+            pacerThread.IsBackground = true;
+            pacerThread.Name = "ggInk redraw pacer";
+            pacerThread.Priority = System.Threading.ThreadPriority.AboveNormal;
+            pacerThread.Start();
+        }
+
+        public void StopRedrawPacer()
+        {
+            pacerRun = false;
+            if (pacerThread != null && pacerThread != System.Threading.Thread.CurrentThread)
+                pacerThread.Join(200);
+            pacerThread = null;
+        }
+
+        private void PacerLoop(double periodMs)
+        {
+            // high-resolution waitable timers exist since Windows 10 1803; before that, sleep with a 1 ms timer resolution
+            IntPtr timer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+            bool raised = false;
+            if (timer == IntPtr.Zero) { timeBeginPeriod(1); raised = true; }
+            try
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                double next = periodMs;
+                while (pacerRun)
+                {
+                    double wait = next - sw.Elapsed.TotalMilliseconds;
+                    if (wait > 0)
+                    {
+                        if (timer != IntPtr.Zero)
+                        {
+                            long due = -(long)(wait * 10000);   // relative, in 100 ns units
+                            if (SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false))
+                                WaitForSingleObject(timer, 1000);
+                            else
+                                System.Threading.Thread.Sleep(Math.Max(1, (int)wait));
+                        }
+                        else
+                            System.Threading.Thread.Sleep(Math.Max(1, (int)wait));
+                    }
+                    next += periodMs;
+                    double now = sw.Elapsed.TotalMilliseconds;
+                    if (next < now) next = now + periodMs;   // fell behind: skip frames instead of bursting
+                    if (!pacerRun || !IsHandleCreated)
+                        continue;
+                    if (System.Threading.Interlocked.CompareExchange(ref pacerPending, 1, 0) == 0)
+                    {
+                        try { BeginInvoke(pacerFrame); }
+                        catch { pacerPending = 0; }   // window being destroyed
+                    }
+                }
+            }
+            finally
+            {
+                if (timer != IntPtr.Zero) CloseHandle(timer);
+                if (raised) timeEndPeriod(1);
+            }
+        }
+
+        private void FreeDragCache()
+        {
+            if (dragCacheDc != IntPtr.Zero) DeleteDC(dragCacheDc);
+            if (dragCacheBmp != IntPtr.Zero) DeleteObject(dragCacheBmp);
+            dragCacheDc = IntPtr.Zero;
+            dragCacheBmp = IntPtr.Zero;
+        }
+
+        private bool DrawToolbarDragFrame()
+        {
+            FormCollection fc = Root.FormCollection;
+            if (!fc.ToolbarDragging || Root.Snapping > 0 || Root.AlwaysHideToolbar || Root.gpPenWidthVisible || fc.gpSubTools.Visible
+                || fc.SpotLightMode || fc.SpotLightTemp)
+                return false;
+
+            Rectangle now = new Rectangle(fc.gpButtons.Left, fc.gpButtons.Top, fc.gpButtons.Width, fc.gpButtons.Height);
+            bool redrawButtons = Root.UponButtonsUpdate > 0;
+            Root.UponButtonsUpdate = 0;
+            if (dragCacheDc == IntPtr.Zero)
+            {
+                ClearCanvus();
+                DrawStrokes();
+                IntPtr screenDc = GetDC(IntPtr.Zero);
+                using (Bitmap b = new Bitmap(this.Width, this.Height))
+                    dragCacheBmp = b.GetHbitmap(Color.FromArgb(0));
+                dragCacheDc = CreateCompatibleDC(screenDc);
+                SelectObject(dragCacheDc, dragCacheBmp);
+                ReleaseDC(IntPtr.Zero, screenDc);
+                BitBlt(dragCacheDc, 0, 0, this.Width, this.Height, canvusDc, 0, 0, 0x00CC0020);
+                DrawButtons(redrawButtons);
+                UpdateFormDisplay(true);
+            }
+            else
+            {
+                Rectangle dirty = Rectangle.Union(dragLastRect, now);
+                dirty.Inflate(2, 2);
+                dirty.Intersect(new Rectangle(0, 0, this.Width, this.Height));
+                BitBlt(canvusDc, dirty.X, dirty.Y, dirty.Width, dirty.Height, dragCacheDc, dirty.X, dirty.Y, 0x00CC0020);
+                DrawButtons(redrawButtons);
+                BitBlt(OutcanvusDc, dirty.X, dirty.Y, dirty.Width, dirty.Height, canvusDc, dirty.X, dirty.Y, 0x00CC0020);
+                UpdateFormDisplay(true, true, dirty);
+            }
+            dragLastRect = now;
+            return true;
+        }
+
 		int stackmove = 0;
 		int Tick = 0;
         //DateTime TickStartTime;
@@ -1285,7 +1492,14 @@ namespace gInk
                     }
                 }
 
-            if (Root.UponAllDrawingUpdate)
+            if (dragCacheDc != IntPtr.Zero && !Root.FormCollection.ToolbarDragging)
+                FreeDragCache();
+
+            if (Root.UponAllDrawingUpdate && DrawToolbarDragFrame())
+            {
+                Root.UponAllDrawingUpdate = false;
+            }
+            else if (Root.UponAllDrawingUpdate)
             {
                 ClearCanvus();
                 DrawStrokes();
@@ -1367,11 +1581,18 @@ namespace gInk
 					Stroke stroke = Root.FormCollection.IC.Ink.Strokes[Root.FormCollection.IC.Ink.Strokes.Count - 1];
 					if ((!stroke.Deleted) && (!Root.FormCollection.ZoomCapturing)&&(Root.ToolSelected == Tools.Hand))
                     {
-                        BitBlt(OutcanvusDc, 0, 0, this.Width, this.Height, canvusDc, 0, 0, 0x00CC0020);
-                        //Root.FormCollection.IC.Renderer.Draw(gOutCanvus, stroke, Root.FormCollection.IC.DefaultDrawingAttributes);
-                        DrawOneStroke(gOutCanvus, stroke, Root.FormCollection.IC.DefaultDrawingAttributes);
+                        // Only the area under the stroke in progress changes: restore and send just that
+                        // rectangle instead of the whole (multi-monitor sized) canvas, every frame.
+                        Rectangle dirty = StrokePixelBounds(stroke);
+                        if (dirty.Width > 0 && dirty.Height > 0)
+                        {
+                            BitBlt(OutcanvusDc, dirty.X, dirty.Y, dirty.Width, dirty.Height, canvusDc, dirty.X, dirty.Y, 0x00CC0020);
+                            DrawOneStroke(gOutCanvus, stroke, Root.FormCollection.IC.DefaultDrawingAttributes);
+                            UpdateFormDisplay(true, true, dirty);
+                        }
                     }
-                    UpdateFormDisplay(true, (Root.ToolSelected == Tools.Hand) && (!Root.FormCollection.ZoomCapturing));
+                    else
+                        UpdateFormDisplay(true, (Root.ToolSelected == Tools.Hand) && (!Root.FormCollection.ZoomCapturing));
                     
                 }
             }
@@ -1608,6 +1829,22 @@ namespace gInk
 		public static extern bool DeleteObject([In] IntPtr hObject);
 		[DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
 		static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, uint crKey, [In] ref BLENDFUNCTION pblend, uint dwFlags);
+        [StructLayout(LayoutKind.Sequential)]
+        struct UPDATELAYEREDWINDOWINFO
+        {
+            public uint cbSize;
+            public IntPtr hdcDst;
+            public IntPtr pptDst;
+            public IntPtr psize;
+            public IntPtr hdcSrc;
+            public IntPtr pptSrc;
+            public uint crKey;
+            public IntPtr pblend;
+            public uint dwFlags;
+            public IntPtr prcDirty;
+        }
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool UpdateLayeredWindowIndirect(IntPtr hwnd, [In] ref UPDATELAYEREDWINDOWINFO pULWInfo);
 		[DllImport("gdi32.dll")]
 		public static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, uint dwRop);
 		[DllImport("gdi32.dll")]

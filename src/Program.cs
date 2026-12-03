@@ -167,7 +167,7 @@ namespace gInk
             catch
             {
                 if (runningFolder == programFolder || runningFolder == "$")
-                    runningFolder = "%APPDATA%" + "\\ppInk\\";
+                    runningFolder = "%APPDATA%" + "\\ggInk\\";
                 runningFolder = Environment.ExpandEnvironmentVariables(runningFolder);
                 if (!runningFolder.EndsWith("\\"))
                     runningFolder += "\\";

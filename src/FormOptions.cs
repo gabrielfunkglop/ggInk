@@ -116,10 +116,38 @@ namespace gInk
 
             LayoutGeneralTab();  // before the theme, so the new section boxes get styled too
             Theme.Apply(this);   // after the pen rows and colour boxes above are created
+            Theme.Primary(SaveConfigBtn);   // before AnimateHover, which only takes the plain buttons
             Theme.AnimateHover(this);
+            Load += (s, e) => CreatePages();
+            Disposed += (s, e) => { if (monoFont != null) monoFont.Dispose(); };
             TabFade.Attach(VideoTabCtrl);
             if (ToolbarDwg.BackgroundImage != null)
                 ToolbarDwg.BackgroundImage = Theme.Lighten(ToolbarDwg.BackgroundImage);
+        }
+
+        // Tab pages create their controls the first time they are shown, which made the first visit to
+        // Pens or Hotkeys (100+ controls each) stall. Visiting every page once before the window appears
+        // moves that cost to opening.
+        private void CreatePages()
+        {
+            int sel = VideoTabCtrl.SelectedIndex;
+            VideoTabCtrl.SuspendLayout();
+            for (int i = 0; i < VideoTabCtrl.TabCount; i++)
+                VideoTabCtrl.SelectedIndex = i;
+            VideoTabCtrl.SelectedIndex = sel;
+            VideoTabCtrl.ResumeLayout();
+        }
+
+        // the whole dialog is composed off-screen (WS_EX_COMPOSITED), so switching tabs or animating a
+        // control never shows half-painted pages
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x02000000;
+                return cp;
+            }
         }
 
         // ---------------------------------------------------------------------------------------
@@ -132,6 +160,9 @@ namespace gInk
         // designer's checkboxes stay, hidden, as the model, so the load/save code is unchanged.
         // ---------------------------------------------------------------------------------------
         GroupBox grpToolbar, grpToolbarLook, grpToolbarBehaviour, grpGeneral, grpSnapshot, grpText, grpMagnet;
+        GroupBox grpRecording, grpObs, grpFfmpeg, grpPlaceholders, grpPens, grpPenOptions;
+        Label lblHotkeyHint;
+        float layoutScale = 1f;
         TabPage tpToolbar, tpSnapshot, tpText, tpTools;
         Panel ToolbarColorSwatch;
         GlyphButton[] OrientationBtns;
@@ -153,7 +184,7 @@ namespace gInk
             };
             Func<TabPage, string, int, int, int, int, GroupBox> section = (page, title, px, py, w, h) =>
             {
-                GroupBox g = new GroupBox();
+                GroupBox g = new DarkGroupBox();
                 g.Text = title;
                 g.Location = new Point(S(px), S(py));
                 g.Size = new Size(S(w), S(h));
@@ -383,6 +414,22 @@ namespace gInk
             y += ROW;
             put(grpGeneral, APIRestLbl, L, y + 3); put(grpGeneral, APIRestEd, FIELD, y);
             APIRestEd.Width = S(COLW - FIELD - L);
+            y += ROW;
+            label(grpGeneral, "Redraw rate (fps)", L, y + 3);
+            NumericUpDown numRedraw = new NumericUpDown();
+            numRedraw.Minimum = FormDisplay.MinRedrawFps;
+            numRedraw.Maximum = FormDisplay.MaxRedrawFps;
+            numRedraw.Value = Math.Max(numRedraw.Minimum, Math.Min(numRedraw.Maximum, Root.RedrawFps));
+            numRedraw.ValueChanged += (s, e) =>
+            {
+                Root.RedrawFps = (int)numRedraw.Value;
+                if (Root.FormDisplay != null && !Root.FormDisplay.IsDisposed && Root.FormDisplay.Visible)
+                    Root.FormDisplay.ApplyRedrawRate();
+            };
+            put(grpGeneral, numRedraw, FIELD, y);
+            numRedraw.Width = S(70);
+            Label redrawHint = label(grpGeneral, "match your monitor, e.g. 60, 144, 180", FIELD + 78, y + 3);
+            redrawHint.ForeColor = Theme.Muted;
             y += ROW + 4;
             put(grpGeneral, cbWhiteIcon, L, y);
             y += ROW - 4;
@@ -469,11 +516,14 @@ namespace gInk
             place(tpTools, MeasurementBox, col1, M + hMag + GAP, COLW, hTwo);
             put(MeasurementBox, MeasureEnabledCb, COLW - 28, 0);  // enables the tool, sits on the frame like before
             y = TOP;
+            // "1 pixel = [scale] [unit]    decimals [n]" (the old "( n )" squeezed the digit box into a bracket label)
             put(MeasurementBox, Measuse1Lbl, L, y + 3);
-            put(MeasurementBox, Measure2ScaleEd, 84, y);
-            put(MeasurementBox, label3, 139, y + 3);
-            put(MeasurementBox, Measure2DigEd, 148, y);
-            put(MeasurementBox, Measure2UnitEd, 171, y);
+            put(MeasurementBox, Measure2ScaleEd, 84, y); Measure2ScaleEd.Width = S(60);
+            put(MeasurementBox, Measure2UnitEd, 150, y); Measure2UnitEd.Width = S(60);
+            label3.Text = "decimals";
+            label3.AutoSize = true;
+            put(MeasurementBox, label3, FIELD + 30, y + 3);
+            put(MeasurementBox, Measure2DigEd, FIELD + 100, y); Measure2DigEd.Width = S(30);
             y += ROW;
             put(MeasurementBox, MeasureAngleCb, L, y);
             put(MeasurementBox, MeasureWhileDrawing, FIELD, y);
@@ -493,6 +543,111 @@ namespace gInk
             put(SpotLightBox, SpotRadLbl, L, TOP + ROW + 3);
             put(SpotLightBox, SpotRadTb, L + 86, TOP + ROW);
 
+            // ---- Video: recorder choice + OBS + index file | FFmpeg + placeholders ---------------------
+            // The designer page stacked every option in one column with the placeholder help as a
+            // space-aligned block of text; it now follows the other tabs, and only the settings of the
+            // selected recorder are enabled.
+            const int VF = 130;         // input column in the video sections
+            Font regular = this.Font;
+            grpRecording = section(VideoTab, "Recording", col1, M, COLW, 0);
+            y = TOP;
+            foreach (RadioButton rb in new[] { OptNoVideo, OptObsRecord, OptObsBcast, OptFfmpeg })
+            {
+                rb.Font = regular;
+                rb.AutoSize = true;
+                put(grpRecording, rb, L, y);
+                y += 28;
+            }
+            grpRecording.Height = S(y + 6);
+            int yv = M + y + 6 + GAP;
+
+            grpObs = section(VideoTab, "OBS (WebSocket)", col1, yv, COLW, 0);
+            y = TOP;
+            put(grpObs, LblWsUrl, L, y + 3); put(grpObs, WsUrlTxt, VF, y); WsUrlTxt.Width = S(COLW - VF - L);
+            y += ROW;
+            put(grpObs, LblWsPwd, L, y + 3); put(grpObs, WsPwdTxt, VF, y); WsPwdTxt.Width = S(COLW - VF - L);
+            y += ROW;
+            LblObsNote.AutoSize = false;
+            LblObsNote.ForeColor = Theme.Muted;
+            put(grpObs, LblObsNote, L, y);
+            LblObsNote.Size = new Size(S(COLW - 2 * L), S(34));
+            y += 34 + 8;
+            grpObs.Height = S(y);
+            yv += y + GAP;
+
+            // index file: the designer's untitled box becomes the section, its on/off check box is the title
+            place(VideoTab, M3UOptions, col1, yv, COLW, 0);
+            M3UOptions.Text = "";
+            y = TOP;
+            put(M3UOptions, LblIndexHotKey, L, y + 3); put(M3UOptions, hiCreateM3UIndex, VF + 60, y);
+            hiCreateM3UIndex.Width = S(COLW - VF - 60 - L);
+            y += ROW;
+            put(M3UOptions, M3UIndexDefTextLbl, L, y + 3); put(M3UOptions, M3UIndexDefaultTxt, VF + 60, y);
+            M3UIndexDefaultTxt.Width = S(COLW - VF - 60 - L);
+            y += ROW + 2;
+            put(M3UOptions, M3UIndexOnUndockCb, L, y);
+            put(M3UOptions, UndockOnM3UIndexCb, L + 240, y);
+            y += 28;
+            put(M3UOptions, NoEditM3UIndexCb, L, y);
+            y += 28 + 6;
+            M3UOptions.Height = S(y);
+            put(VideoTab, CreateM3u, col1 + 8, yv - 2);
+            CreateM3u.BringToFront();
+
+            grpFfmpeg = section(VideoTab, "FFmpeg", col2, M, COLW, 0);
+            y = TOP;
+            put(grpFfmpeg, LblFileName, L, y + 3); put(grpFfmpeg, FfmegFileNameTxt, VF, y);
+            FfmegFileNameTxt.Width = S(COLW - VF - L);
+            y += ROW;
+            put(grpFfmpeg, LblFfmpegCmd, L, y);
+            y += 22;
+            FfmpegCmdTxt.Multiline = true;        // wraps for reading; Enter still cannot add a line break
+            FfmpegCmdTxt.WordWrap = true;
+            FfmpegCmdTxt.AcceptsReturn = false;
+            FfmpegCmdTxt.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) e.SuppressKeyPress = true; };
+            put(grpFfmpeg, FfmpegCmdTxt, L, y);
+            FfmpegCmdTxt.Size = new Size(S(COLW - 2 * L), S(70));
+            y += 70 + 14;
+            grpFfmpeg.Height = S(y);
+
+            grpPlaceholders = section(VideoTab, "Placeholders", col2, M + y + GAP, COLW, 60);
+            LblFfmpegNote.Visible = false;    // its text is parsed into the table (BuildPlaceholders)
+            layoutScale = k;
+
+            // ---- Pens: the table in one section, the wheel / width / style options in another --------
+            Control[] penOptions = { InverseWheelCb, WidthAtPenSelCb, Click4StrokeCb, FitToCurveEd };
+            List<Control> penTable = new List<Control>();
+            foreach (Control c in tabPage2.Controls)
+                if (Array.IndexOf(penOptions, c) < 0) penTable.Add(c);
+            int tableTop = penTable.Min(c => c.Top);
+            grpPens = section(tabPage2, "Pens", M, M, FULLW, 0);
+            int dyPens = S(TOP) - tableTop;
+            foreach (Control c in penTable)
+            {
+                Point at = c.Location;
+                tabPage2.Controls.Remove(c);
+                grpPens.Controls.Add(c);
+                c.Location = new Point(at.X, at.Y + dyPens);
+            }
+            // the pen rows are laid out from the column labels' x, with the panel at x = 0; a 2px inset keeps
+            // the panel off the section frame
+            PenPanel.Left = S(2);
+            grpPens.Height = PenPanel.Bottom + S(10);
+            int pensH = (int)Math.Round(grpPens.Height / k);
+            grpPenOptions = section(tabPage2, "Options", M, M + pensH + GAP, FULLW, 0);
+            put(grpPenOptions, InverseWheelCb, L, TOP);
+            put(grpPenOptions, WidthAtPenSelCb, L + 330, TOP);
+            put(grpPenOptions, Click4StrokeCb, L + 330, TOP + 40);
+            put(grpPenOptions, FitToCurveEd, L + 690, TOP);
+            grpPenOptions.Height = S(TOP + 64 + 10);
+
+            // ---- Snapshot: an icon for the folder button ------------------------------------------
+            btSnapPath.Text = "";
+            btSnapPath.Font = new Font(Anim.IconFamily, 10f);
+            btSnapPath.Size = new Size(S(30), tbSnapPath.Height);
+            btSnapPath.Top = tbSnapPath.Top;
+            toolTip.SetToolTip(btSnapPath, "Choose folder");
+
             // ---- Bar under the tabs: note + save (applies to every tab) ---------------------------
             int barTop = VideoTabCtrl.Bottom + S(8);
             this.ClientSize = new Size(this.ClientSize.Width, barTop + S(32) + S(10));
@@ -502,6 +657,16 @@ namespace gInk
             put(this, lbNote, 0, 0);
             lbNote.Left = VideoTabCtrl.Left + S(4);
             PlaceNote();
+
+            // The window can be resized, but everything above sits at fixed positions, so shrinking it
+            // used to clip settings out of reach. The tabs now follow the window, each page scrolls when
+            // it is smaller than its content, and the save bar stays pinned to the bottom.
+            foreach (TabPage tp in VideoTabCtrl.TabPages) tp.AutoScroll = true;
+            VideoTabCtrl.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            SaveConfigBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            lbNote.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            // small enough to fit beside other windows, large enough to keep the save bar usable
+            this.MinimumSize = new Size(S(480), S(360));
         }
 
         // the note's translated text starts with blank lines that used to push it down; it is now
@@ -983,7 +1148,122 @@ namespace gInk
 			string ln = Root.Local.GetLanguagenameByFilename(Root.Local.CurrentLanguageFile);
 			if (comboLanguage.Items.Contains(ln))
 				comboLanguage.SelectedIndex = comboLanguage.Items.IndexOf(ln);
+            AfterLocalReload();
 		}
+
+        // Fix-ups that depend on the translated texts, which only arrive after the layout above.
+        private void AfterLocalReload()
+        {
+            Func<int, int> S = v => (int)Math.Round(v * layoutScale);
+
+            // the hotkey-delete hint was glued to a check box caption with a run of spaces, so it ran
+            // under the "Snapshot in pointer mode" box; it gets its own line under that box
+            string t = cbAllowHotkeyInPointer.Text ?? "";
+            int cut = t.IndexOf("     ", StringComparison.Ordinal);
+            string hint = "";
+            if (cut > 0)
+            {
+                hint = t.Substring(cut).Trim();
+                cbAllowHotkeyInPointer.Text = t.Substring(0, cut).TrimEnd();
+            }
+            if (lblHotkeyHint == null)
+            {
+                lblHotkeyHint = new Label();
+                lblHotkeyHint.AutoSize = true;
+                lblHotkeyHint.BackColor = Color.Transparent;
+                lblHotkeyHint.ForeColor = Theme.Muted;
+                lblHotkeyHint.MaximumSize = new Size(tabPage3.Width - SnapInPointerGrp.Left - S(14), 0);
+                tabPage3.Controls.Add(lblHotkeyHint);
+            }
+            lblHotkeyHint.Text = hint;
+            lblHotkeyHint.Visible = hint.Length > 0;
+            lblHotkeyHint.Location = new Point(SnapInPointerGrp.Left + S(2), SnapInPointerGrp.Bottom + S(6));
+
+            // the colour check boxes next to the font buttons had no caption
+            foreach (var pair in new[] { Tuple.Create(DefaultFontColorCb, pboxDefaultFontColor), Tuple.Create(DefaultTagColorCb, pboxDefaultTagColor) })
+            {
+                if (string.IsNullOrEmpty(pair.Item1.Text)) pair.Item1.Text = "Colour";
+                pair.Item2.Left = pair.Item1.Right + S(4);
+                pair.Item2.Top = pair.Item1.Top + (pair.Item1.Height - pair.Item2.Height) / 2;
+            }
+
+            if (grpPlaceholders != null) BuildPlaceholders();
+            UpdateVideoSections();
+        }
+
+        /// <summary>
+        /// The FFmpeg placeholder help (a translated, space-aligned text) as a two-column table:
+        /// the token in gold monospace, its meaning beside it.
+        /// </summary>
+        private void BuildPlaceholders()
+        {
+            Func<int, int> S = v => (int)Math.Round(v * layoutScale);
+            const int L = 14, TOP = 30, TOKW = 176;
+            string[] lines = (LblFfmpegNote.Text ?? "").Replace("\r", "").Split('\n');
+
+            grpPlaceholders.SuspendLayout();
+            foreach (Control c in grpPlaceholders.Controls.Cast<Control>().ToArray())
+            {
+                grpPlaceholders.Controls.Remove(c);
+                c.Dispose();
+            }
+            if (lines.Length > 0)
+            {
+                string head = lines[0].Trim();
+                int colon = head.IndexOfAny(new[] { ':', '\uFF1A' });
+                if (colon >= 0) head = head.Substring(colon + 1).Trim();
+                if (head.Length > 0) grpPlaceholders.Text = char.ToUpper(head[0]) + head.Substring(1);
+            }
+            if (monoFont == null) monoFont = new Font("Consolas", this.Font.SizeInPoints + 0.5f);
+            int y = S(TOP);
+            int descW = grpPlaceholders.Width - S(L + TOKW + L);
+            for (int i = 1; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                int sep = line.IndexOf(" :", StringComparison.Ordinal);
+                if (sep < 0) sep = line.IndexOfAny(new[] { ':', '\uFF1A' });   // also a full-width colon
+                if (sep <= 0) continue;
+                string token = line.Substring(0, sep).Trim();
+                string desc = line.Substring(sep + 1).Trim().TrimStart(':', '\uFF1A').Trim();
+
+                Label tok = new Label();
+                tok.AutoSize = true;
+                tok.Font = monoFont;
+                tok.ForeColor = Theme.Accent;
+                tok.BackColor = Color.Transparent;
+                tok.Text = token;
+                tok.UseMnemonic = false;
+                tok.Location = new Point(S(L), y);
+                grpPlaceholders.Controls.Add(tok);
+
+                Label d = new Label();
+                d.AutoSize = false;
+                d.ForeColor = Theme.Muted;
+                d.BackColor = Color.Transparent;
+                d.UseMnemonic = false;
+                d.Text = desc;
+                int h = TextRenderer.MeasureText(desc, this.Font, new Size(descW, 0), TextFormatFlags.WordBreak).Height;
+                d.Size = new Size(descW, h);
+                d.Location = new Point(S(L + TOKW), y + 1);
+                grpPlaceholders.Controls.Add(d);
+
+                y += Math.Max(h, tok.PreferredHeight) + S(7);
+            }
+            grpPlaceholders.Height = y + S(6);
+            grpPlaceholders.ResumeLayout();
+            Theme.ApplyChildren(grpPlaceholders);
+        }
+        Font monoFont;
+
+        /// <summary>Only the selected recorder's settings are editable.</summary>
+        private void UpdateVideoSections()
+        {
+            if (grpObs == null) return;
+            VideoRecordMode m = Root.VideoRecordMode;
+            grpObs.Enabled = m == VideoRecordMode.OBSRec || m == VideoRecordMode.OBSBcst;
+            grpFfmpeg.Enabled = m == VideoRecordMode.FfmpegRec;   // the placeholder help stays readable
+            CreateM3u.Enabled = m != VideoRecordMode.NoVideo;
+        }
 
 		private void comboPensAlpha_TextChanged(object sender, EventArgs e)
 		{
@@ -1399,6 +1679,16 @@ namespace gInk
 
         private void FfmpegCmdTxt_TextChanged(object sender, EventArgs e)
         {
+            // the box wraps (Multiline) for reading, but the command is one line: a pasted or Ctrl+Enter
+            // line break would split the ini entry and the ffmpeg arguments
+            string one = FfmpegCmdTxt.Text.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ');
+            if (one != FfmpegCmdTxt.Text)
+            {
+                int caret = FfmpegCmdTxt.SelectionStart;
+                FfmpegCmdTxt.Text = one;   // re-enters this handler with clean text
+                FfmpegCmdTxt.SelectionStart = Math.Min(caret, one.Length);
+                return;
+            }
             Root.FFMpegCmd = FfmpegCmdTxt.Text;
         }
 
@@ -1407,6 +1697,7 @@ namespace gInk
             if ((sender as RadioButton).Checked)
                 Root.VideoRecordMode = (VideoRecordMode)Int32.Parse((string)(sender as Control).Tag);
             M3UOptions.Enabled = Root.IsVideoRecordingSelected() && Root.CreateM3U;
+            UpdateVideoSections();
             Root.UnsetHotkey();
             Root.SetHotkey();
         }
@@ -1501,7 +1792,7 @@ namespace gInk
             if (float.TryParse(tb.Text.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out f) && f >= 0)
             {
                 Root.TimeBeforeFading = f;
-                tb.BackColor = SystemColors.Window;
+                tb.BackColor = Theme.Input;
                 e.Cancel = false;
                 for (int i=0;i<Root.MaxPenCount;i++)
                 {
@@ -1519,7 +1810,7 @@ namespace gInk
         private void ZoomWidthEd_Validating(object sender, CancelEventArgs e)
         {
             if (Int32.TryParse(ZoomWidthEd.Text, out Root.ZoomWidth))
-                ZoomWidthEd.BackColor = SystemColors.Window;
+                ZoomWidthEd.BackColor = Theme.Input;
             else
                 ZoomWidthEd.BackColor = Theme.Invalid;
         }
@@ -1527,7 +1818,7 @@ namespace gInk
         private void ZoomHeightEd_Validating(object sender, CancelEventArgs e)
         {
             if (Int32.TryParse(ZoomHeightEd.Text, out Root.ZoomHeight))
-                ZoomHeightEd.BackColor = SystemColors.Window;
+                ZoomHeightEd.BackColor = Theme.Input;
             else
                 ZoomHeightEd.BackColor = Theme.Invalid;
         }
@@ -1535,7 +1826,7 @@ namespace gInk
         private void ZoomScaleEd_Validating(object sender, CancelEventArgs e)
         {
             if (float.TryParse(ZoomScaleEd.Text.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out Root.ZoomScale))
-                ZoomScaleEd.BackColor = SystemColors.Window;
+                ZoomScaleEd.BackColor = Theme.Input;
             else
                 ZoomScaleEd.BackColor = Theme.Invalid;
         }

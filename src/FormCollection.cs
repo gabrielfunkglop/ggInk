@@ -347,7 +347,23 @@ namespace gInk
 
         string[] ImageExts = { ".png" };
 
-        public static Bitmap getImgFromDiskOrRes(string name, string[] exts = null)
+        public static Bitmap getImgFromDiskOrRes(string name, string[] exts = null, bool tileSelected = true)
+        {
+            Bitmap img = loadImgFromDiskOrRes(name, exts);
+            // toolbar icons are refitted to one size, and active ones rebuilt on one tile (see ToolbarIcons)
+            if (!Path.HasExtension(name) && !Path.IsPathRooted(name))
+                img = ToolbarIcons.Get(name, img, n => ImgExists(n, exts) ? loadImgFromDiskOrRes(n, exts) : null, tileSelected);
+            return img;
+        }
+
+        private static bool ImgExists(string name, string[] exts)
+        {
+            foreach (string ext in exts ?? new[] { ".png", ".jpg", ".jpeg" })
+                if (File.Exists(Program.RunningFolder + name + ext)) return true;
+            return Properties.Resources.ResourceManager.GetObject(name) != null;
+        }
+
+        private static Bitmap loadImgFromDiskOrRes(string name, string[] exts)
         {
             string filename;
             if (Path.HasExtension(name))
@@ -412,6 +428,43 @@ namespace gInk
             b1.Dispose();
             g.Dispose();
             return b;
+        }
+
+        // ---- toolbar groups -------------------------------------------------------------------------
+        // The bar reads as groups (pens | shapes | stamps | selection tools | view | actions) with a thin
+        // divider in a wider gap between them. A group start sets newToolbarGroup; the first button then
+        // placed with GroupGap gets the wider gap, and the divider's position is kept for painting.
+        List<int> toolbarSeparators = new List<int>();   // along the bar's main axis, in gpButtons coordinates
+        bool newToolbarGroup;
+        int toolbarGap, toolbarGroupGap;
+
+        private int GroupGap(Button previous)
+        {
+            if (!newToolbarGroup) return toolbarGap;
+            newToolbarGroup = false;
+            if (previous == btDock) return toolbarGap;   // the first group needs no divider
+            int o = Root.ToolbarOrientation, half = toolbarGroupGap / 2;
+            if (o == Orientation.toLeft) toolbarSeparators.Add(previous.Right + half);
+            else if (o == Orientation.toRight) toolbarSeparators.Add(previous.Left - half);
+            else if (o == Orientation.toUp) toolbarSeparators.Add(previous.Bottom + half);
+            else toolbarSeparators.Add(previous.Top - half);
+            return toolbarGroupGap;
+        }
+
+        private void gpButtons_PaintSeparators(object sender, PaintEventArgs e)
+        {
+            if (toolbarSeparators.Count == 0) return;
+            bool horizontal = Root.ToolbarOrientation <= Orientation.Horizontal;
+            int cross = horizontal ? gpButtons.Height : gpButtons.Width;
+            Color bg = gpButtons.BackColor;
+            // a hairline a little lighter than the bar, whatever colour the user gave the bar
+            Color line = Color.FromArgb(255, Math.Min(255, bg.R + 48), Math.Min(255, bg.G + 48), Math.Min(255, bg.B + 52));
+            using (Pen p = new Pen(line, Math.Max(1f, cross / 80f)))
+                foreach (int at in toolbarSeparators)
+                {
+                    if (horizontal) e.Graphics.DrawLine(p, at, cross * 0.22f, at, cross * 0.78f);
+                    else e.Graphics.DrawLine(p, cross * 0.22f, at, cross * 0.78f, at);
+                }
         }
 
         private void SetButtonPosition(Button previous, Button current, int spacing, int Orient = -1)
@@ -564,10 +617,11 @@ namespace gInk
                 if (Root.PenEnabled[b])
                     nbPen++;
             btPen = new Button[Root.MaxPenCount];
+            gpButtons.Paint += gpButtons_PaintSeparators;
 
             for (int b = 0; b < Root.MaxDisplayedPens; b++)
             {
-                btPen[b] = new Button();
+                btPen[b] = new ToolbarButton();
                 btPen[b].Name = string.Format("pen{0}", b);
                 btPen[b].FlatAppearance.BorderSize = 0;
                 btPen[b].FlatAppearance.MouseOverBackColor = System.Drawing.Color.Transparent;
@@ -632,7 +686,7 @@ namespace gInk
 
 
         // ---------------------------------------------------------------- "More" menu (Save / Load / Pages)
-        public Button btMore;
+        public ToolbarButton btMore;
         private ContextMenuStrip MoreMenu;
 
         private bool UseMoreMenu
@@ -642,7 +696,7 @@ namespace gInk
 
         private void CreateMoreButton()
         {
-            btMore = new Button();
+            btMore = new ToolbarButton();
             btMore.Name = "btMore";
             btMore.FlatStyle = FlatStyle.Flat;
             btMore.FlatAppearance.BorderSize = 0;
@@ -650,7 +704,7 @@ namespace gInk
             btMore.FlatAppearance.MouseDownBackColor = Color.Transparent;
             btMore.BackColor = Color.Transparent;
             btMore.BackgroundImageLayout = ImageLayout.Stretch;
-            btMore.BackgroundImage = MoreButtonImage();
+            btMore.BackgroundImage = ToolbarIcons.Even(MoreButtonImage());
             btMore.TabStop = false;
             btMore.Visible = false;
             btMore.Click += (s, e) => ShowMoreMenu();
@@ -827,27 +881,44 @@ namespace gInk
             int dim3 = (int)(dim * InterButtonGap);
             int dim4 = dim1 + dim3;
             int dim4s = dim1s + dim3;
+            // the full-height buttons (eraser, pointer, undo, ...) take one small column along the bar and the
+            // full height across it, so the bar keeps one rhythm; on a vertical bar the two swap
+            bool verticalBar = Root.ToolbarOrientation > Orientation.Horizontal;
+            int bigW = verticalBar ? dim1 : dim1s, bigH = verticalBar ? dim1s : dim1;
 
             int penSec = Root.PensOnTwoLines ? ((int)Math.Ceiling(nbPen / 2.0) * dim4s) : (nbPen * dim4);
+
+            // groups shown, for the dividers between them (same order and tests as the placement below)
+            toolbarGap = dim3;
+            toolbarGroupGap = Math.Max(dim3 * 2, (int)(dim * 0.16));
+            toolbarSeparators.Clear();
+            newToolbarGroup = false;
+            int nbGroups = (nbPen > 0 || Root.PensExtraSet ? 1 : 0)
+                         + (Root.ToolsEnabled ? 2 : 0)
+                         + (Root.EraserEnabled || Root.PanEnabled || Root.PointerEnabled ? 1 : 0)
+                         + (Root.ZoomEnabled > 0 || Root.PenWidthEnabled || Root.InkVisibleEnabled ? 1 : 0)
+                         + 1;   // actions: always at least the close button
+            int groupGaps = Math.Max(0, nbGroups - 1) * (toolbarGroupGap - dim3);
+
             if (Root.ToolbarOrientation <= Orientation.Horizontal)
             {
                 gpButtons.Height = dim;
-                gpButtons.Width = (int)((dim1 * .5 + dim3) + (penSec + (Root.PensExtraSet ? (dim4 / 6) : 0) + (Root.ToolsEnabled ? (6 * dim4s) : 0) + (Root.EraserEnabled ? dim4 : 0) + (Root.PanEnabled ? 2 * dim4s : 0)
-                                                                     + (Root.PointerEnabled ? dim4 : 0) + (Root.PenWidthEnabled ? dim4 : 0) + (Root.InkVisibleEnabled ? dim4 : 0) + (Root.ZoomEnabled > 0 ? dim4s : 0)
-                                                                     + (Root.SnapEnabled ? dim4 : 0) + (Root.UndoEnabled ? dim4 : 0) + (Root.ClearEnabled ? dim4 : 0)
-                                                                     + (UseMoreMenu ? dim4 : ((Root.PagesEnabled ? dim4s : 0) + (Root.LoadSaveEnabled ? dim4s : 0)))
-                                                                     + ((Root.VideoRecordMode != VideoRecordMode.NoVideo) ? dim4 : 0)
-                                                                     + dim1));
+                gpButtons.Width = groupGaps + (int)((dim1 * .5 + dim3) + (penSec + (Root.PensExtraSet ? (dim4 / 6) : 0) + (Root.ToolsEnabled ? (6 * dim4s) : 0) + (Root.EraserEnabled ? dim4s : 0) + (Root.PanEnabled ? 2 * dim4s : 0)
+                                                                     + (Root.PointerEnabled ? dim4s : 0) + (Root.PenWidthEnabled ? dim4s : 0) + (Root.InkVisibleEnabled ? dim4s : 0) + (Root.ZoomEnabled > 0 ? dim4s : 0)
+                                                                     + (Root.SnapEnabled ? dim4s : 0) + (Root.UndoEnabled ? dim4s : 0) + (Root.ClearEnabled ? dim4s : 0)
+                                                                     + (UseMoreMenu ? dim4s : ((Root.PagesEnabled ? dim4s : 0) + (Root.LoadSaveEnabled ? dim4s : 0)))
+                                                                     + ((Root.VideoRecordMode != VideoRecordMode.NoVideo) ? dim4s : 0)
+                                                                     + dim1s));
             }
             else //Vertical
             {
                 gpButtons.Width = dim;
-                gpButtons.Height = (int)((dim1 * .5 + dim3) + (penSec + (Root.PensExtraSet ? (dim4 / 6) : 0) + (Root.ToolsEnabled ? (6 * dim4s) : 0) + (Root.EraserEnabled ? dim4 : 0) + (Root.PanEnabled ? 2 * dim4s : 0)
-                                                                      + (Root.PointerEnabled ? dim4 : 0) + (Root.PenWidthEnabled ? dim4 : 0) + (Root.InkVisibleEnabled ? dim4 : 0) + (Root.ZoomEnabled > 0 ? dim4s : 0)
-                                                                      + (Root.SnapEnabled ? dim4 : 0) + (Root.UndoEnabled ? dim4 : 0) + (Root.ClearEnabled ? dim4 : 0)
-                                                                      + (UseMoreMenu ? dim4 : ((Root.PagesEnabled ? dim4s : 0) + (Root.LoadSaveEnabled ? dim4s : 0)))
-                                                                      + ((Root.VideoRecordMode != VideoRecordMode.NoVideo) ? dim4 : 0)
-                                                                      + dim1));
+                gpButtons.Height = groupGaps + (int)((dim1 * .5 + dim3) + (penSec + (Root.PensExtraSet ? (dim4 / 6) : 0) + (Root.ToolsEnabled ? (6 * dim4s) : 0) + (Root.EraserEnabled ? dim4s : 0) + (Root.PanEnabled ? 2 * dim4s : 0)
+                                                                      + (Root.PointerEnabled ? dim4s : 0) + (Root.PenWidthEnabled ? dim4s : 0) + (Root.InkVisibleEnabled ? dim4s : 0) + (Root.ZoomEnabled > 0 ? dim4s : 0)
+                                                                      + (Root.SnapEnabled ? dim4s : 0) + (Root.UndoEnabled ? dim4s : 0) + (Root.ClearEnabled ? dim4s : 0)
+                                                                      + (UseMoreMenu ? dim4s : ((Root.PagesEnabled ? dim4s : 0) + (Root.LoadSaveEnabled ? dim4s : 0)))
+                                                                      + ((Root.VideoRecordMode != VideoRecordMode.NoVideo) ? dim4s : 0)
+                                                                      + dim1s));
             }
 
             //
@@ -905,7 +976,7 @@ namespace gInk
                         }
                         else
                         {
-                            SetButtonPosition(prev, btPen[b], dim3);
+                            SetButtonPosition(prev, btPen[b], GroupGap(prev));
                             prev = btPen[b];
                             NextBelow = true;
                         }
@@ -915,7 +986,7 @@ namespace gInk
                         btPen[b].Width = dim1;
                         btPen[b].Height = dim1;
 
-                        SetButtonPosition(prev, btPen[b], dim3);
+                        SetButtonPosition(prev, btPen[b], GroupGap(prev));
                         prev = btPen[b];
                     }
 
@@ -941,19 +1012,20 @@ namespace gInk
                     btExtraPens.Width = dim1 / 6;
                     btExtraPens.BackgroundImage = getImgFromDiskOrRes("ExtraPens");
                 }
-                SetButtonPosition(prev, btExtraPens, dim3);
+                SetButtonPosition(prev, btExtraPens, GroupGap(prev));
                 prev = btExtraPens;
             }
             else
                 btExtraPens.Visible = false;
 
+            newToolbarGroup = true;
             if (Root.ToolsEnabled)
             {
                 // background images loaded/applied in SelectTool
                 btHand.Height = dim1s;
                 btHand.Width = dim1s;
                 btHand.Visible = true;
-                SetButtonPosition(prev, btHand, dim3);
+                SetButtonPosition(prev, btHand, GroupGap(prev));
                 btLine.Height = dim1s;
                 btLine.Width = dim1s;
                 btLine.Visible = true;
@@ -962,7 +1034,7 @@ namespace gInk
                 btRect.Height = dim1s;
                 btRect.Width = dim1s;
                 btRect.Visible = true;
-                SetButtonPosition(btHand, btRect, dim3);
+                SetButtonPosition(btHand, btRect, GroupGap(btHand));
                 btOval.Height = dim1s;
                 btOval.Width = dim1s;
                 btOval.Visible = true;
@@ -971,7 +1043,7 @@ namespace gInk
                 btArrow.Height = dim1s;
                 btArrow.Width = dim1s;
                 btArrow.Visible = true;
-                SetButtonPosition(btRect, btArrow, dim3);
+                SetButtonPosition(btRect, btArrow, GroupGap(btRect));
                 btNumb.Height = dim1s;
                 btNumb.Width = dim1s;
                 btNumb.Visible = true;
@@ -980,14 +1052,18 @@ namespace gInk
                 btText.Height = dim1s;
                 btText.Width = dim1s;
                 btText.Visible = true;
-                SetButtonPosition(btArrow, btText, dim3);
+                SetButtonPosition(btArrow, btText, GroupGap(btArrow));
 
+                newToolbarGroup = true;   // stamps
                 btClipArt.Height = dim1s;
                 btClipArt.Width = dim1s;
                 btClipArt.Visible = true;
                 btClipArt.Text = "";
                 btClipArt.Font = new Font(btClipArt.Font.Name, dim1s * .5F, btClipArt.Font.Style);
-                SetButtonPosition(btText, btClipArt, dim3);
+                SetButtonPosition(btText, btClipArt, GroupGap(btText));
+                // seven shape tools leave the text tool alone in its column: centre it there instead of
+                // leaving an empty slot under it (only now, as the stamps line up on the text button)
+                SetSmallButtonNext(btText, btText, dim2s / 2);
                 btClip1.Height = dim1s;
                 btClip1.Width = dim1s;
                 btClip1.Visible = true;
@@ -1013,7 +1089,7 @@ namespace gInk
                 btClip2.Visible = true;
                 btClip2.Text = "";
                 btClip2.Font = btClipArt.Font;
-                SetButtonPosition(btClipArt, btClip2, dim3);
+                SetButtonPosition(btClipArt, btClip2, GroupGap(btClipArt));
                 try
                 {
                     if ((btClip2.Tag as ClipArtData)?.ImageStamp != Root.ImageStamp2.ImageStamp)
@@ -1066,15 +1142,16 @@ namespace gInk
                 btClip3.Visible = false;
             }
 
+            newToolbarGroup = true;
             if (Root.EraserEnabled)
             {
-                btEraser.Height = dim1;
-                btEraser.Width = dim1;
+                btEraser.Height = bigH;
+                btEraser.Width = bigW;
                 btEraser.Visible = true;
                 image_eraser_act = getImgFromDiskOrRes("eraser_act", ImageExts);
                 image_eraser = getImgFromDiskOrRes("eraser", ImageExts);
                 btEraser.BackgroundImage = image_eraser;
-                SetButtonPosition(prev, btEraser, dim3);
+                SetButtonPosition(prev, btEraser, GroupGap(prev));
                 prev = btEraser;
             }
             else
@@ -1088,7 +1165,7 @@ namespace gInk
                 image_lasso_act = getImgFromDiskOrRes("lasso_act", ImageExts);
                 image_lasso = getImgFromDiskOrRes("lasso", ImageExts);
                 btLasso.BackgroundImage = image_lasso;
-                SetButtonPosition(prev, btLasso, dim3);
+                SetButtonPosition(prev, btLasso, GroupGap(prev));
                 prev = btLasso;
 
                 btPan.Height = dim1s;
@@ -1100,7 +1177,7 @@ namespace gInk
                 btEdit.Height = dim1s;
                 btEdit.Width = dim1s;
                 btEdit.Visible = true;
-                SetButtonPosition(prev, btEdit, dim3);
+                SetButtonPosition(prev, btEdit, GroupGap(prev));
                 prev = btEdit;
 
                 btScaleRot.Height = dim1s;
@@ -1119,24 +1196,25 @@ namespace gInk
 
             if (Root.PointerEnabled)
             {
-                btPointer.Height = dim1;
-                btPointer.Width = dim1;
+                btPointer.Height = bigH;
+                btPointer.Width = bigW;
                 btPointer.Visible = true;
                 image_pointer = getImgFromDiskOrRes("pointer", ImageExts);
                 image_pointer_act = getImgFromDiskOrRes("pointer_act", ImageExts);
-                SetButtonPosition(prev, btPointer, dim3);
+                SetButtonPosition(prev, btPointer, GroupGap(prev));
                 prev = btPointer;
             }
             else
                 btPointer.Visible = false;
 
+            newToolbarGroup = true;
             if (Root.ZoomEnabled > 0)
             {
                 btMagn.Height = dim1s;
                 btMagn.Width = dim1s;
                 btMagn.Visible = true;
                 this.btMagn.BackgroundImage = getImgFromDiskOrRes((Root.MagneticRadius > 0) ? "Magnetic_act" : "Magnetic", ImageExts);
-                SetButtonPosition(prev, btMagn, dim3);
+                SetButtonPosition(prev, btMagn, GroupGap(prev));
                 prev = btMagn;
 
                 btZoom.Height = dim1s;
@@ -1154,11 +1232,11 @@ namespace gInk
 
             if (Root.PenWidthEnabled)
             {
-                btPenWidth.Height = dim1;
-                btPenWidth.Width = dim1;
+                btPenWidth.Height = bigH;
+                btPenWidth.Width = bigW;
                 btPenWidth.Visible = true;
                 btPenWidth.BackgroundImage = getImgFromDiskOrRes("penwidth", ImageExts);
-                SetButtonPosition(prev, btPenWidth, dim3);
+                SetButtonPosition(prev, btPenWidth, GroupGap(prev));
                 prev = btPenWidth;
             }
             else
@@ -1167,24 +1245,25 @@ namespace gInk
             if (Root.InkVisibleEnabled)
             {
                 btInkVisible.Visible = true;
-                btInkVisible.Height = dim1;
-                btInkVisible.Width = dim1;
+                btInkVisible.Height = bigH;
+                btInkVisible.Width = bigW;
                 image_visible_not = getImgFromDiskOrRes("visible_not", ImageExts);
                 image_visible = getImgFromDiskOrRes("visible", ImageExts);
                 btInkVisible.BackgroundImage = image_visible;
-                SetButtonPosition(prev, btInkVisible, dim3);
+                SetButtonPosition(prev, btInkVisible, GroupGap(prev));
                 prev = btInkVisible;
             }
             else
                 btInkVisible.Visible = false;
 
+            newToolbarGroup = true;
             if (Root.SnapEnabled)
             {
                 btSnap.Visible = true;
-                btSnap.Height = dim1;
-                btSnap.Width = dim1;
+                btSnap.Height = bigH;
+                btSnap.Width = bigW;
                 btSnap.BackgroundImage = getImgFromDiskOrRes("snap", ImageExts); ;
-                SetButtonPosition(prev, btSnap, dim3);
+                SetButtonPosition(prev, btSnap, GroupGap(prev));
                 prev = btSnap;
             }
             else
@@ -1193,10 +1272,10 @@ namespace gInk
             if (Root.UndoEnabled)
             {
                 btUndo.Visible = true;
-                btUndo.Height = dim1;
-                btUndo.Width = dim1;
+                btUndo.Height = bigH;
+                btUndo.Width = bigW;
                 btUndo.BackgroundImage = getImgFromDiskOrRes("undo", ImageExts);
-                SetButtonPosition(prev, btUndo, dim3);
+                SetButtonPosition(prev, btUndo, GroupGap(prev));
                 prev = btUndo;
             }
             else
@@ -1205,10 +1284,10 @@ namespace gInk
             if (Root.ClearEnabled)
             {
                 btClear.Visible = true;
-                btClear.Height = dim1;
-                btClear.Width = dim1;
+                btClear.Height = bigH;
+                btClear.Width = bigW;
                 btClear.BackgroundImage = getImgFromDiskOrRes("garbage", ImageExts);
-                SetButtonPosition(prev, btClear, dim3);
+                SetButtonPosition(prev, btClear, GroupGap(prev));
                 prev = btClear;
             }
             else
@@ -1221,9 +1300,9 @@ namespace gInk
                 btPageNext.Visible = false;
                 btSave.Visible = false;
                 btLoad.Visible = false;
-                btMore.Height = dim1;
-                btMore.Width = dim1;
-                SetButtonPosition(prev, btMore, dim3);
+                btMore.Height = bigH;
+                btMore.Width = bigW;
+                SetButtonPosition(prev, btMore, GroupGap(prev));
                 prev = btMore;
             }
             else if (Root.PagesEnabled)
@@ -1232,7 +1311,7 @@ namespace gInk
                 btPagePrev.Width = dim1s;
                 btPagePrev.Visible = true;
                 btPagePrev.BackgroundImage = getImgFromDiskOrRes("PagePrev", ImageExts);
-                SetButtonPosition(prev, btPagePrev, dim3);
+                SetButtonPosition(prev, btPagePrev, GroupGap(prev));
                 btPageNext.Height = dim1s;
                 btPageNext.Width = dim1s;
                 btPageNext.Visible = true;
@@ -1252,7 +1331,7 @@ namespace gInk
                 btSave.Width = dim1s;
                 btSave.Visible = true;
                 btSave.BackgroundImage = getImgFromDiskOrRes("save", ImageExts);
-                SetButtonPosition(prev, btSave, dim3);
+                SetButtonPosition(prev, btSave, GroupGap(prev));
                 btLoad.Height = dim1s;
                 btLoad.Width = dim1s;
                 btLoad.Visible = true;
@@ -1268,10 +1347,10 @@ namespace gInk
 
             if (Root.VideoRecordMode != VideoRecordMode.NoVideo)
             {
-                btVideo.Height = dim1;
-                btVideo.Width = dim1;
+                btVideo.Height = bigH;
+                btVideo.Width = bigW;
                 btVideo.Visible = true;
-                SetButtonPosition(prev, btVideo, dim3);
+                SetButtonPosition(prev, btVideo, GroupGap(prev));
                 SetVidBgImage();
                 if (Root.VideoRecordMode == VideoRecordMode.OBSBcst || Root.VideoRecordMode == VideoRecordMode.OBSRec)
                 {
@@ -1302,10 +1381,18 @@ namespace gInk
             else
                 btVideo.Visible = false;
 
-            btStop.Height = dim1;
-            btStop.Width = dim1;
+            btStop.Height = bigH;
+            btStop.Width = bigW;
             btStop.BackgroundImage = getImgFromDiskOrRes("exit", ImageExts);
-            SetButtonPosition(prev, btStop, dim3);
+            SetButtonPosition(prev, btStop, GroupGap(prev));
+
+            // the full-height buttons are one column wide; ToolbarButton draws their icon as a square the
+            // width of the button, so it matches the small ones (ToolbarIcons gives every icon one fit)
+            foreach (ToolbarButton big in new[] { btEraser, btPointer, btPenWidth, btInkVisible, btSnap, btUndo, btClear, btMore, btVideo, btStop })
+                if (big != null) big.SquareIcon = true;
+            // stamps are user pictures that fill their whole image: bring them to the icons' size too
+            foreach (ToolbarButton stamp in new[] { btClip1, btClip2, btClip3 })
+                stamp.IconScale = 0.66f;
 
             gpButtonsWidth = gpButtons.Width;
             gpButtonsHeight = gpButtons.Height;
@@ -3415,7 +3502,7 @@ namespace gInk
                 Root.UponAllDrawingUpdate = true;
             }
 
-            if (currentStroke != null && Root.MeasureEnabled)
+            if (currentStroke != null && Root.MeasureEnabled && Root.MeasureWhileDrawing)
             {
                 if ((DateTime.Now.Ticks - lastHintDraw) > (200 * 10000))
                 {
@@ -3987,12 +4074,12 @@ namespace gInk
             if (tool == Tools.Line)
                 line = "tool_line_act";
             else if (tool == Tools.Poly)
-                line = fill == Filling.Empty ? "tool_mlines" : "tool_mlines" + fillSuffix[Math.Min(Math.Max(fill, 0), fillSuffix.Length - 1)];
+                line = fill == Filling.Empty ? "tool_mlines_act" : "tool_mlines" + fillSuffix[Math.Min(Math.Max(fill, 0), fillSuffix.Length - 1)];
             btLine.BackgroundImage = getImgFromDiskOrRes(line, ImageExts);
 
             btArrow.BackgroundImage?.Dispose();
-            btArrow.BackgroundImage = BuildArrowBtn(Root.ArrowHead[Root.CurrentArrow], Root.ArrowTail[Root.CurrentArrow],
-                ToolState.IsArrow(tool) ? Theme.Accent : Theme.Text);
+            btArrow.BackgroundImage = ToolbarIcons.Even(BuildArrowBtn(Root.ArrowHead[Root.CurrentArrow], Root.ArrowTail[Root.CurrentArrow], Theme.Text),
+                ToolState.IsArrow(tool), 0.92f);
 
             string numb = "tool_numb";
             if (tool == Tools.NumberTag)
@@ -4953,8 +5040,7 @@ namespace gInk
                         gpButtonsTop = gpButtonsTop + newtop - gpButtons.Top;
                         gpButtons.Left = newleft;
                         gpButtons.Top = newtop;
-                        Root.UponAllDrawingUpdate = true;
-                        Root.UponButtonsUpdate |= 0x5;
+                        Root.UponAllDrawingUpdate = true; // the toolbar look does not change: FormDisplay reuses its image and only repaints the moved area
                         ToolbarMoved = true;
                         Root.gpButtonsLeft = gpButtonsLeft;
                         Root.gpButtonsTop = gpButtonsTop;
@@ -5643,6 +5729,7 @@ namespace gInk
 		}
 
 		int IsMovingToolbar = 0;
+		public bool ToolbarDragging { get { return IsMovingToolbar == 2; } }
 		Point HitMovingToolbareXY = new Point();
 		bool ToolbarMoved = false;
 		private void gpButtons_MouseDown(object sender, MouseEventArgs e)
@@ -6798,7 +6885,7 @@ namespace gInk
                 if (i <= icons.GetLength(0) - 1)
                 {
                     Btn_SubTools[i].Visible = true;
-                    Btn_SubTools[i].BackgroundImage = getImgFromDiskOrRes(icons[i]);
+                    Btn_SubTools[i].BackgroundImage = getImgFromDiskOrRes(icons[i], null, false);   // options plain; the chosen one gets a border
                     Btn_SubTools[i].FlatAppearance.BorderSize = i == active ? ACTIVE_SUBTOOL_BORDERSIZE : 0;
                     try
                     {

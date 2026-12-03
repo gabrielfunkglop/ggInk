@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -10,6 +11,77 @@ namespace gInk
     /// ggInk's dark look: one palette plus helpers that restyle standard WinForms controls,
     /// so the designer files can stay as they are.
     /// </summary>
+    /// <summary>
+    /// A toolbar button that can draw its icon smaller than the button. The full-size toolbar buttons
+    /// (eraser, pointer, undo, ...) are twice as tall as the paired small ones, so their stretched icons
+    /// looked twice as heavy; with IconScale below 1 the icon is centred at that fraction of the button,
+    /// while the button (and its hit area) keeps its size.
+    /// </summary>
+    public class ToolbarButton : Button
+    {
+        float iconScale = 1f;
+        public float IconScale
+        {
+            get { return iconScale; }
+            set { if (value != iconScale) { iconScale = value; Invalidate(); } }
+        }
+
+        /// <summary>Draw the icon as a square on a button that is not square (the full-height ones).</summary>
+        public bool SquareIcon { get; set; }
+
+        // the bar is driven by pen and mouse; a keyboard focus frame on whichever button last had focus
+        // only looked like a stray outline
+        protected override bool ShowFocusCues { get { return false; } }
+        // a flat button that becomes the form's default button (when it takes focus) gets a frame even
+        // with no border: toolbar buttons are never the default
+        public override void NotifyDefault(bool value) { base.NotifyDefault(false); }
+
+        bool OwnPaint
+        {
+            get { return (iconScale < 0.999f || SquareIcon) && BackgroundImage != null && string.IsNullOrEmpty(Text); }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (!OwnPaint) base.OnPaintBackground(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (!OwnPaint) { base.OnPaint(e); return; }
+            Graphics g = e.Graphics;
+            if (BackColor.A < 255 && Parent != null)
+            {
+                // what a transparent control does: let the parent paint the area behind it
+                GraphicsState st = g.Save();
+                g.TranslateTransform(-Left, -Top);
+                using (PaintEventArgs pe = new PaintEventArgs(g, new Rectangle(Left, Top, Width, Height)))
+                {
+                    InvokePaintBackground(Parent, pe);
+                    InvokePaint(Parent, pe);
+                }
+                g.Restore(st);
+            }
+            if (BackColor.A > 0)
+                using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            float w = Math.Min(Width, Height) * iconScale, h = w;   // a square icon, also on a tall button
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(BackgroundImage, new RectangleF((Width - w) / 2f, (Height - h) / 2f, w, h));
+            int border = FlatAppearance.BorderSize;
+            if (border > 0)   // the stamp buttons show the selected stamp with a border: a rounded accent ring
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float bw = Math.Max(1.5f, Width / 22f);
+                using (Pen p = new Pen(Accent(FlatAppearance.BorderColor), bw))
+                using (GraphicsPath path = Theme.RoundRect(new RectangleF(bw / 2, bw / 2, Width - bw, Height - bw), Width / 5f))
+                    g.DrawPath(p, path);
+            }
+        }
+
+        static Color Accent(Color c) { return c.IsEmpty || c.A == 0 ? Theme.Accent : c; }
+    }
+
     public static class Theme
     {
         public static readonly Color Bg = Color.FromArgb(32, 32, 35);
@@ -61,15 +133,92 @@ namespace gInk
             if (f.IsHandleCreated) set(); else f.HandleCreated += (s, e) => set();
         }
 
+        [DllImport("uxtheme.dll", EntryPoint = "#135")]
+        private static extern int SetPreferredAppMode(int mode);          // Windows 10 1903+
+        [DllImport("uxtheme.dll", EntryPoint = "#133")]
+        private static extern bool AllowDarkModeForWindow(IntPtr hwnd, bool allow);
+        [DllImport("uxtheme.dll", EntryPoint = "#136")]
+        private static extern void FlushMenuThemes();
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct OSVERSIONINFOEX
+        {
+            public int Size, Major, Minor, Build, Platform;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string CSD;
+            public ushort SpMajor, SpMinor, Suite; public byte Type, Reserved;
+        }
+        [DllImport("ntdll.dll")] private static extern int RtlGetVersion(ref OSVERSIONINFOEX v);
+
+        private static int build = -1;
+        /// <summary>The real Windows build (Environment.OSVersion reports 6.2 to unmanifested .NET Framework apps).</summary>
+        private static int WindowsBuild
+        {
+            get
+            {
+                if (build < 0)
+                {
+                    build = 0;
+                    try
+                    {
+                        OSVERSIONINFOEX v = new OSVERSIONINFOEX();
+                        v.Size = Marshal.SizeOf(typeof(OSVERSIONINFOEX));
+                        if (RtlGetVersion(ref v) == 0 && v.Major >= 10) build = v.Build;
+                    }
+                    catch { }
+                }
+                return build;
+            }
+        }
+        /// <summary>Windows 10 1809+, where the undocumented dark-mode entry points used here exist.</summary>
+        private static bool NativeDarkSupported { get { return WindowsBuild >= 17763; } }
+
+        private static bool darkModeAsked;
+
+        /// <summary>Lets native parts (scrollbars, combo boxes) use their dark theme even when Windows is in light mode.</summary>
+        private static void EnableDarkMode()
+        {
+            if (darkModeAsked) return;
+            darkModeAsked = true;
+            try
+            {
+                if (WindowsBuild >= 18362)   // SetPreferredAppMode replaced AllowDarkModeForApp in 1903
+                {
+                    SetPreferredAppMode(2);   // ForceDark
+                    FlushMenuThemes();
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>Applies a dark native theme ("DarkMode_Explorer", "DarkMode_CFD") to a control's window.</summary>
+        private static void NativeDark(Control c, string theme)
+        {
+            if (!NativeDarkSupported) return;
+            Action set = () =>
+            {
+                try { AllowDarkModeForWindow(c.Handle, true); } catch { }
+                try { SetWindowTheme(c.Handle, theme, null); } catch { }
+            };
+            if (c.IsHandleCreated) set(); else c.HandleCreated += (s, e) => set();
+        }
+
         private static void DarkScrollbars(Control c)
         {
-            Action set = () => { try { SetWindowTheme(c.Handle, "DarkMode_Explorer", null); } catch { } };
-            if (c.IsHandleCreated) set(); else c.HandleCreated += (s, e) => set();
+            NativeDark(c, "DarkMode_Explorer");
+        }
+
+        /// <summary>The colour actually showing behind a control with a transparent background.</summary>
+        public static Color EffectiveBack(Control c)
+        {
+            for (Control p = c; p != null; p = p.Parent)
+                if (p.BackColor.A == 255) return p.BackColor;
+            return Bg;
         }
 
         // ------------------------------------------------------------------ forms and controls
         public static void Apply(Form f, bool setIcon = true)
         {
+            EnableDarkMode();
             DarkTitleBar(f);
             f.BackColor = Bg;
             f.ForeColor = Text;
@@ -101,24 +250,31 @@ namespace gInk
         public static void ApplyControl(Control c)
         {
             if (c.Tag as string == "notheme")
+            {
+                BorderPainter.Attach(c);   // single-line borders are drawn dark, even on "notheme" swatches
                 return;
+            }
 
             if (c is Button)
             {
                 Button b = (Button)c;
                 bool picture = b.BackgroundImage != null || b.Image != null;
-                if (IsDefault(b.BackColor) && !picture)
+                // a button with no colour of its own reports its parent's (ambient) colour: that is a default too
+                bool inherited = !System.ComponentModel.TypeDescriptor.GetProperties(b)["BackColor"].ShouldSerializeValue(b);
+                if ((IsDefault(b.BackColor) || inherited) && !picture)
                 {
                     b.FlatStyle = FlatStyle.Flat;
+                    b.UseVisualStyleBackColor = false;
                     b.BackColor = Surface;
                     b.ForeColor = Text;
                     b.FlatAppearance.BorderColor = Border;
                     b.FlatAppearance.MouseOverBackColor = Hover;
                     b.FlatAppearance.MouseDownBackColor = Border;
                 }
-                else if (picture && IsDefault(b.BackColor))
+                else if (picture && (IsDefault(b.BackColor) || inherited))
                 {
                     b.FlatStyle = FlatStyle.Flat;
+                    b.UseVisualStyleBackColor = false;
                     b.BackColor = Color.Transparent;
                     b.FlatAppearance.BorderSize = 0;
                     b.FlatAppearance.MouseOverBackColor = Hover;
@@ -134,10 +290,13 @@ namespace gInk
                 b.FlatAppearance.BorderColor = Muted;
                 if (ap == Appearance.Button)
                 {
+                    b.UseVisualStyleBackColor = false;
                     b.BackColor = Surface;
                     b.FlatAppearance.CheckedBackColor = Accent;
                     b.FlatAppearance.MouseOverBackColor = Hover;
                 }
+                else
+                    CheckPainter.Attach(b);
             }
             else if (c is TextBoxBase || c is ListBox || c is ListView || c is TreeView || c is NumericUpDown || c is DomainUpDown)
             {
@@ -149,12 +308,12 @@ namespace gInk
             }
             else if (c is ComboBox)
             {
+                // the flat style paints a light drop-down button; the native dark theme draws the whole box dark
                 ComboBox cb = (ComboBox)c;
-                cb.FlatStyle = FlatStyle.Flat;
+                cb.FlatStyle = NativeDarkSupported ? FlatStyle.Standard : FlatStyle.Flat;
                 if (IsDefault(cb.BackColor)) cb.BackColor = Input;
                 if (IsDefault(cb.ForeColor)) cb.ForeColor = Text;
-                Action set = () => { try { SetWindowTheme(cb.Handle, "DarkMode_CFD", null); } catch { } };
-                if (cb.IsHandleCreated) set(); else cb.HandleCreated += (s, e) => set();
+                NativeDark(cb, "DarkMode_CFD");
             }
             else if (c is GroupBox)
             {
@@ -171,6 +330,7 @@ namespace gInk
             {
                 if (IsDefault(c.ForeColor)) c.ForeColor = Text;
                 if (IsDefault(c.BackColor)) c.BackColor = Color.Transparent;
+                DisabledLabel.Attach((Label)c);
             }
             else if (c is TabControl)
             {
@@ -178,8 +338,9 @@ namespace gInk
             }
             else if (c is TabPage)
             {
-                c.BackColor = Bg; c.ForeColor = Text;
                 ((TabPage)c).UseVisualStyleBackColor = false;
+                c.BackColor = Bg; c.ForeColor = Text;
+                if (((TabPage)c).AutoScroll) DarkScrollbars(c);
             }
             else if (c is ToolStrip)
             {
@@ -199,47 +360,48 @@ namespace gInk
 
             if (c.ContextMenuStrip != null)
                 c.ContextMenuStrip.Renderer = new DarkMenuRenderer();
+            BorderPainter.Attach(c);   // after Fixed3D text boxes were switched to single borders above
 
             ApplyChildren(c);
         }
 
-        /// <summary>Owner-drawn tab headers in the dark palette; a gold underline slides to the active tab.</summary>
+        /// <summary>Dark tab headers with a gold underline that slides to the active tab. The tab control is
+        /// painted entirely here (double-buffered), so the native light frame never reaches the screen.</summary>
         public static void StyleTabs(TabControl tc)
         {
             tc.DrawMode = TabDrawMode.OwnerDrawFixed;
             tc.SizeMode = TabSizeMode.Fixed;
             tc.ItemSize = new Size(Math.Max(tc.ItemSize.Width, 110), Math.Max(tc.ItemSize.Height, 30));
             tc.Padding = new Point(14, 4);
-            TabFramePainter painter = new TabFramePainter(tc);
-            tc.DrawItem += (s, e) =>
-            {
-                TabControl t = (TabControl)s;
-                Rectangle r = t.GetTabRect(e.Index);
-                bool sel = e.Index == t.SelectedIndex;
-                bool hot = e.Index == painter.HotIndex;
-                using (SolidBrush b = new SolidBrush(sel ? Bg : (hot ? Color.FromArgb(36, 36, 40) : Sidebar)))
-                    e.Graphics.FillRectangle(b, r);
-                TextRenderer.DrawText(e.Graphics, t.TabPages[e.Index].Text, t.Font, r, sel || hot ? Text : Muted,
-                                      TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                // (the underline and the strip right of the last tab are painted by TabFramePainter)
-            };
+            new TabPainter(tc);
             foreach (TabPage p in tc.TabPages)
             {
-                p.BackColor = Bg; p.ForeColor = Text; p.UseVisualStyleBackColor = false;
+                p.UseVisualStyleBackColor = false;
+                p.BackColor = Bg; p.ForeColor = Text;
             }
         }
 
-        /// <summary>
-        /// Paints over the light 3D frame the native tab control draws around its pages, fills the strip
-        /// right of the last tab, and draws the active-tab underline, which eases between tabs.
-        /// </summary>
-        private class TabFramePainter : NativeWindow
+        private class TabPainter : NativeWindow
         {
+            [StructLayout(LayoutKind.Sequential)]
+            private struct PAINTSTRUCT
+            {
+                public IntPtr hdc; public bool fErase; public int left, top, right, bottom;
+                public bool fRestore, fIncUpdate;
+                [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] rgbReserved;
+            }
+            [DllImport("user32.dll")] private static extern IntPtr BeginPaint(IntPtr hwnd, out PAINTSTRUCT ps);
+            [DllImport("user32.dll")] private static extern bool EndPaint(IntPtr hwnd, ref PAINTSTRUCT ps);
+
+            private static readonly Color TabIdle = Sidebar;
+            private static readonly Color TabHot = Color.FromArgb(38, 38, 42);
+            private static readonly Color Divider = Color.FromArgb(46, 46, 51);
+
             private readonly TabControl tc;
             private RectangleF line = RectangleF.Empty;   // current underline position (animated)
-            public int HotIndex = -1;
+            private int hot = -1;
 
-            public TabFramePainter(TabControl t)
+            public TabPainter(TabControl t)
             {
                 tc = t;
                 if (t.IsHandleCreated) AssignHandle(t.Handle);
@@ -259,55 +421,346 @@ namespace gInk
 
             private void SetHot(int i)
             {
-                if (i == HotIndex) return;
-                int old = HotIndex;
-                HotIndex = i;
-                if (old >= 0 && old < tc.TabCount) tc.Invalidate(tc.GetTabRect(old));
-                if (i >= 0) tc.Invalidate(tc.GetTabRect(i));
+                if (i == hot) return;
+                hot = i;
+                InvalidateStrip();
+            }
+
+            private int StripBottom { get { return tc.TabCount > 0 ? tc.GetTabRect(0).Bottom : tc.ItemSize.Height; } }
+
+            private void InvalidateStrip()
+            {
+                tc.Invalidate(new Rectangle(0, 0, tc.Width, StripBottom + 2), false);
             }
 
             private RectangleF Target(int i)
             {
                 if (i < 0 || i >= tc.TabCount) return RectangleF.Empty;
                 Rectangle r = tc.GetTabRect(i);
-                return new RectangleF(r.Left + 10, r.Bottom - 3, r.Width - 20, 3);
+                return new RectangleF(r.Left + 12, r.Bottom - 3, r.Width - 24, 3);
             }
+
+            [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
 
             private void SlideTo(int i)
             {
                 RectangleF to = Target(i);
+                if (!tc.IsHandleCreated || !IsWindowVisible(tc.Handle))
+                {
+                    Anim.Run(tc, this, 0, t => { });   // cancels a running slide
+                    line = to;
+                    return;
+                }
                 RectangleF from = line.IsEmpty ? to : line;
-                Anim.Run(tc, this, 240, t =>
+                Anim.Run(tc, this, 220, t =>
                 {
                     line = new RectangleF(from.X + (to.X - from.X) * t, to.Y, from.Width + (to.Width - from.Width) * t, to.Height);
-                    if (tc.TabCount > 0)
-                        tc.Invalidate(new Rectangle(0, 0, tc.Width, tc.GetTabRect(0).Bottom + 2));
+                    InvalidateStrip();
                 });
+            }
+
+            private void Paint(Graphics g)
+            {
+                g.Clear(Bg);
+                if (tc.TabCount == 0) return;
+                int bottom = StripBottom;
+                using (SolidBrush b = new SolidBrush(TabIdle))
+                    g.FillRectangle(b, 0, 0, tc.Width, bottom);
+                using (Pen p = new Pen(Divider))
+                    g.DrawLine(p, 0, bottom - 1, tc.Width, bottom - 1);
+
+                for (int i = 0; i < tc.TabCount; i++)
+                {
+                    Rectangle r = tc.GetTabRect(i);
+                    bool sel = i == tc.SelectedIndex;
+                    if (sel || i == hot)
+                        using (SolidBrush b = new SolidBrush(sel ? Bg : TabHot))
+                            g.FillRectangle(b, r.Left, r.Top, r.Width, bottom - r.Top);
+                    else if (i + 1 < tc.TabCount && i + 1 != tc.SelectedIndex && i + 1 != hot)
+                        using (Pen p = new Pen(Divider))
+                            g.DrawLine(p, r.Right - 1, r.Top + 8, r.Right - 1, r.Bottom - 8);
+                    TextRenderer.DrawText(g, tc.TabPages[i].Text, tc.Font, r, sel || i == hot ? Text : Muted, Color.Transparent,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                }
+
+                if (line.IsEmpty) line = Target(tc.SelectedIndex);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (SolidBrush a = new SolidBrush(Accent))
+                using (GraphicsPath p = RoundRect(line, 1.5f))
+                    g.FillPath(a, p);
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                switch (m.Msg)
+                {
+                    case 0x0014: // WM_ERASEBKGND: everything is painted in WM_PAINT
+                        m.Result = (IntPtr)1;
+                        return;
+                    case 0x000F: // WM_PAINT
+                        {
+                            PAINTSTRUCT ps;
+                            IntPtr hdc = BeginPaint(m.HWnd, out ps);
+                            try
+                            {
+                                Rectangle all = new Rectangle(0, 0, Math.Max(1, tc.Width), Math.Max(1, tc.Height));
+                                using (BufferedGraphics buf = BufferedGraphicsManager.Current.Allocate(hdc, all))
+                                {
+                                    Paint(buf.Graphics);
+                                    buf.Render();
+                                }
+                            }
+                            catch { }
+                            finally { EndPaint(m.HWnd, ref ps); }
+                            m.Result = IntPtr.Zero;
+                            return;
+                        }
+                    case 0x0318: // WM_PRINTCLIENT (DrawToBitmap and parent-background requests)
+                        try
+                        {
+                            using (Graphics g = Graphics.FromHdc(m.WParam)) Paint(g);
+                        }
+                        catch { }
+                        m.Result = IntPtr.Zero;
+                        return;
+                }
+                base.WndProc(ref m);
+            }
+        }
+
+        /// <summary>
+        /// Draws a 1px border in the theme colour over the light one Windows paints around single-border
+        /// controls (text boxes, panels, colour swatches, lists). Text boxes turn gold while focused.
+        /// </summary>
+        private class BorderPainter : NativeWindow
+        {
+            [DllImport("user32.dll")] private static extern IntPtr GetWindowDC(IntPtr hwnd);
+            [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+            [DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr rgn, int flags);
+
+            private readonly Control c;
+            private static readonly ConditionalWeakTable<Control, object> attached = new ConditionalWeakTable<Control, object>();
+
+            public static void Attach(Control c)
+            {
+                object seen;
+                if (HasSingleBorder(c) && !attached.TryGetValue(c, out seen))
+                    attached.Add(c, new BorderPainter(c));
+            }
+
+            private static bool HasSingleBorder(Control c)
+            {
+                if (c is TextBoxBase) return ((TextBoxBase)c).BorderStyle == BorderStyle.FixedSingle;
+                if (c is Panel) return ((Panel)c).BorderStyle == BorderStyle.FixedSingle;
+                if (c is PictureBox) return ((PictureBox)c).BorderStyle == BorderStyle.FixedSingle;
+                if (c is ListBox) return ((ListBox)c).BorderStyle == BorderStyle.FixedSingle;
+                if (c is ListView) return ((ListView)c).BorderStyle == BorderStyle.FixedSingle;
+                if (c is Label) return ((Label)c).BorderStyle == BorderStyle.FixedSingle;
+                return false;
+            }
+
+            private BorderPainter(Control ctl)
+            {
+                c = ctl;
+                if (c.IsHandleCreated) AssignHandle(c.Handle);
+                c.HandleCreated += (s, e) => AssignHandle(c.Handle);
+                c.HandleDestroyed += (s, e) => ReleaseHandle();
+                if (c is TextBoxBase)
+                {
+                    c.GotFocus += (s, e) => Redraw();
+                    c.LostFocus += (s, e) => Redraw();
+                }
+                c.EnabledChanged += (s, e) => Redraw();
+            }
+
+            private void Redraw()
+            {
+                if (Handle != IntPtr.Zero)
+                    RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x0400 | 0x0001 | 0x0100); // FRAME | INVALIDATE | UPDATENOW
             }
 
             protected override void WndProc(ref Message m)
             {
                 base.WndProc(ref m);
-                if (m.Msg == 0x000F) // WM_PAINT
+                if (m.Msg == 0x0085 /*WM_NCPAINT*/ || (m.Msg == 0x0086 /*WM_NCACTIVATE*/))
+                    DrawBorder();
+            }
+
+            private void DrawBorder()
+            {
+                IntPtr dc = GetWindowDC(Handle);
+                if (dc == IntPtr.Zero) return;
+                try
                 {
-                    using (Graphics g = Graphics.FromHwnd(tc.Handle))
-                    using (Pen p = new Pen(Bg, 8))
+                    using (Graphics g = Graphics.FromHdc(dc))
                     {
-                        Rectangle r = tc.DisplayRectangle;
-                        r.Inflate(4, 4);
-                        g.DrawRectangle(p, r);
-                        if (tc.TabCount > 0)
-                        {
-                            Rectangle last = tc.GetTabRect(tc.TabCount - 1);
-                            using (SolidBrush sb = new SolidBrush(Sidebar))
-                                g.FillRectangle(sb, last.Right, 0, tc.Width - last.Right, last.Bottom + 1);
-                            if (line.IsEmpty) line = Target(tc.SelectedIndex);
-                            using (SolidBrush a = new SolidBrush(Accent))
-                                g.FillRectangle(a, line);
-                        }
+                        Color col = !c.Enabled ? Color.FromArgb(52, 52, 57)
+                                  : (c is TextBoxBase && c.Focused) ? Accent : Border;
+                        using (Pen p = new Pen(col))
+                            g.DrawRectangle(p, 0, 0, c.Width - 1, c.Height - 1);
                     }
                 }
+                catch { }
+                finally { ReleaseDC(Handle, dc); }
             }
+        }
+
+        /// <summary>
+        /// A disabled label is drawn by WinForms in a colour derived from its background, which on dark is
+        /// near-black. This repaints the caption in a readable dim grey instead.
+        /// </summary>
+        private static class DisabledLabel
+        {
+            private static readonly ConditionalWeakTable<Control, object> attached = new ConditionalWeakTable<Control, object>();
+
+            public static void Attach(Label l)
+            {
+                object seen;
+                if (attached.TryGetValue(l, out seen)) return;
+                attached.Add(l, true);
+                l.Paint += (s, e) =>
+                {
+                    if (l.Enabled || string.IsNullOrEmpty(l.Text)) return;
+                    Rectangle all = l.ClientRectangle;
+                    if (l.BackColor.A == 255)
+                        using (SolidBrush br = new SolidBrush(l.BackColor)) e.Graphics.FillRectangle(br, all);
+                    else
+                        try { ButtonRenderer.DrawParentBackground(e.Graphics, all, l); }
+                        catch { using (SolidBrush br = new SolidBrush(EffectiveBack(l))) e.Graphics.FillRectangle(br, all); }
+                    Rectangle r = new Rectangle(all.X + l.Padding.Left, all.Y + l.Padding.Top,
+                                                all.Width - l.Padding.Horizontal, all.Height - l.Padding.Vertical);
+                    TextFormatFlags f = Align(l.TextAlign) | (l.UseMnemonic ? TextFormatFlags.HidePrefix : TextFormatFlags.NoPrefix);
+                    if (!l.AutoSize) f |= TextFormatFlags.WordBreak;
+                    TextRenderer.DrawText(e.Graphics, l.Text, l.Font, r, Color.FromArgb(112, 112, 120), f);
+                };
+            }
+
+            private static TextFormatFlags Align(ContentAlignment a)
+            {
+                TextFormatFlags f = 0;
+                switch (a)
+                {
+                    case ContentAlignment.TopCenter: case ContentAlignment.MiddleCenter: case ContentAlignment.BottomCenter:
+                        f |= TextFormatFlags.HorizontalCenter; break;
+                    case ContentAlignment.TopRight: case ContentAlignment.MiddleRight: case ContentAlignment.BottomRight:
+                        f |= TextFormatFlags.Right; break;
+                }
+                switch (a)
+                {
+                    case ContentAlignment.MiddleLeft: case ContentAlignment.MiddleCenter: case ContentAlignment.MiddleRight:
+                        f |= TextFormatFlags.VerticalCenter; break;
+                    case ContentAlignment.BottomLeft: case ContentAlignment.BottomCenter: case ContentAlignment.BottomRight:
+                        f |= TextFormatFlags.Bottom; break;
+                }
+                return f;
+            }
+        }
+
+        /// <summary>
+        /// Repaints check boxes and radio buttons dark (the flat style fills the box white): a rounded box
+        /// or circle, a gold tick or dot, and the caption in the theme's text colours.
+        /// </summary>
+        private static class CheckPainter
+        {
+            private static readonly ConditionalWeakTable<Control, object> attached = new ConditionalWeakTable<Control, object>();
+
+            public static void Attach(ButtonBase b)
+            {
+                object seen;
+                if (attached.TryGetValue(b, out seen)) return;
+                attached.Add(b, true);
+                b.Paint += (s, e) => Paint(b, e.Graphics);
+                b.MouseEnter += (s, e) => b.Invalidate();
+                b.MouseLeave += (s, e) => b.Invalidate();
+            }
+
+            private static void Paint(ButtonBase b, Graphics g)
+            {
+                bool radio = b is RadioButton;
+                bool on = radio ? ((RadioButton)b).Checked : ((CheckBox)b).CheckState != CheckState.Unchecked;
+                bool indeterminate = !radio && ((CheckBox)b).CheckState == CheckState.Indeterminate;
+                ContentAlignment align = radio ? ((RadioButton)b).CheckAlign : ((CheckBox)b).CheckAlign;
+                bool hover = b.Enabled && b.ClientRectangle.Contains(b.PointToClient(Control.MousePosition));
+
+                // wipe what the base painting drew
+                Rectangle all = b.ClientRectangle;
+                if (b.BackColor.A == 255)
+                    using (SolidBrush br = new SolidBrush(b.BackColor)) g.FillRectangle(br, all);
+                else
+                    try { ButtonRenderer.DrawParentBackground(g, all, b); }
+                    catch { using (SolidBrush br = new SolidBrush(EffectiveBack(b))) g.FillRectangle(br, all); }
+
+                float k = g.DpiX / 96f;
+                int size = (int)Math.Round(13 * k);
+                int boxX = (align == ContentAlignment.MiddleRight || align == ContentAlignment.TopRight || align == ContentAlignment.BottomRight)
+                           ? all.Width - size - 1 : 0;
+                int boxY = (align == ContentAlignment.TopLeft || align == ContentAlignment.TopRight || align == ContentAlignment.TopCenter)
+                           ? 2 : (all.Height - size) / 2;
+                RectangleF box = new RectangleF(boxX + 0.5f, boxY + 0.5f, size - 1, size - 1);
+
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Color fill = !b.Enabled ? Color.FromArgb(40, 40, 44) : on ? Accent : (hover ? Hover : Input);
+                Color edge = !b.Enabled ? Color.FromArgb(60, 60, 66) : on ? Accent : (hover || b.Focused ? Muted : Color.FromArgb(110, 110, 118));
+                if (!b.Enabled && on) fill = Color.FromArgb(110, 95, 45);
+                using (GraphicsPath p = radio ? Ellipse(box) : RoundRect(box, 3 * k))
+                {
+                    using (SolidBrush br = new SolidBrush(fill)) g.FillPath(br, p);
+                    using (Pen pen = new Pen(edge)) g.DrawPath(pen, p);
+                }
+                if (on)
+                {
+                    Color ink = b.Enabled ? AccentInk : Color.FromArgb(40, 34, 16);
+                    if (radio)
+                    {
+                        RectangleF dot = box; dot.Inflate(-size * 0.3f, -size * 0.3f);
+                        using (SolidBrush br = new SolidBrush(ink)) g.FillEllipse(br, dot);
+                    }
+                    else using (Pen pen = new Pen(ink, 1.8f * k))
+                    {
+                        pen.StartCap = pen.EndCap = LineCap.Round;
+                        float x = box.X, y = box.Y, w = box.Width;
+                        if (indeterminate)
+                            g.DrawLine(pen, x + w * 0.28f, y + w * 0.5f, x + w * 0.72f, y + w * 0.5f);
+                        else
+                            g.DrawLines(pen, new[] { new PointF(x + w * 0.24f, y + w * 0.52f), new PointF(x + w * 0.43f, y + w * 0.7f), new PointF(x + w * 0.77f, y + w * 0.3f) });
+                    }
+                }
+
+                if (string.IsNullOrEmpty(b.Text)) return;
+                int gap = (int)Math.Round(4 * k);
+                Rectangle tr = boxX == 0 ? new Rectangle(size + gap, 0, all.Width - size - gap, all.Height)
+                                         : new Rectangle(0, 0, all.Width - size - gap, all.Height);
+                Color tc = b.Enabled ? (b.ForeColor.IsEmpty || IsDefault(b.ForeColor) ? Text : b.ForeColor) : Color.FromArgb(105, 105, 112);
+                TextFormatFlags f = (b.UseMnemonic ? TextFormatFlags.HidePrefix : TextFormatFlags.NoPrefix) | TextFormatFlags.NoPadding |
+                                    (boxX == 0 ? TextFormatFlags.Left : TextFormatFlags.Right);
+                if (!b.AutoSize || b.Text.Contains("\n")) f |= TextFormatFlags.WordBreak;
+                Size ts = TextRenderer.MeasureText(g, b.Text, b.Font, tr.Size, f);
+                // multi-line captions are centred as a block (VerticalCenter only works on one line)
+                Rectangle tb = new Rectangle(tr.X, tr.Y + Math.Max(0, (tr.Height - ts.Height) / 2), tr.Width, Math.Max(ts.Height, 1));
+                TextRenderer.DrawText(g, b.Text, b.Font, tb, tc, f);
+            }
+
+            private static GraphicsPath Ellipse(RectangleF r)
+            {
+                GraphicsPath p = new GraphicsPath();
+                p.AddEllipse(r);
+                return p;
+            }
+        }
+
+        /// <summary>The dialog's main action: a gold button.</summary>
+        public static void Primary(Button b)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.UseVisualStyleBackColor = false;
+            b.BackColor = Accent;
+            b.ForeColor = AccentInk;
+            b.FlatAppearance.BorderColor = Accent;
+            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(247, 212, 98);
+            b.FlatAppearance.MouseDownBackColor = Color.FromArgb(214, 176, 52);
+            Font bold = new Font(b.Font, FontStyle.Bold);
+            b.Font = bold;
+            b.Disposed += (s, e) => bold.Dispose();
         }
 
         /// <summary>Flat themed buttons fade into their hover colour instead of switching instantly.</summary>
@@ -378,6 +831,43 @@ namespace gInk
             p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             p.CloseFigure();
             return p;
+        }
+    }
+
+    /// <summary>
+    /// Group box drawn in the dark palette: a soft rounded frame and a gold title. The stock one draws a
+    /// light frame and greys its title out on a dark background.
+    /// </summary>
+    public class DarkGroupBox : GroupBox
+    {
+        public DarkGroupBox()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Size ts = string.IsNullOrEmpty(Text) ? Size.Empty
+                    : TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            int top = Math.Max(ts.Height, Font.Height) / 2;
+            RectangleF frame = new RectangleF(0.5f, top + 0.5f, Width - 1.5f, Height - top - 1.5f);
+
+            GraphicsState st = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (ts.Width > 0)
+                g.ExcludeClip(new Rectangle(6, 0, ts.Width + 4, ts.Height));
+            using (GraphicsPath p = Theme.RoundRect(frame, 6))
+            using (Pen pen = new Pen(Color.FromArgb(62, 62, 69)))
+                g.DrawPath(pen, p);
+            g.Restore(st);
+
+            if (ts.Width > 0)
+            {
+                Color fc = !Enabled ? Theme.Muted : (ForeColor == Theme.Text || ForeColor.IsSystemColor ? Theme.Accent : ForeColor);
+                TextRenderer.DrawText(g, Text, Font, new Point(8, 0), fc, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
         }
     }
 

@@ -8,7 +8,7 @@
     <OutputType>WinExe</OutputType>
     <AppDesignerFolder>Properties</AppDesignerFolder>
     <RootNamespace>gInk</RootNamespace>
-    <AssemblyName>ppInk</AssemblyName>
+    <AssemblyName>ggInk</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
@@ -193,6 +193,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="OptionsUI.cs" />
     <Compile Include="Theme.cs" />
+    <Compile Include="ToolbarIcons.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Root.cs" />
     <Compile Include="RootSettings.cs" />

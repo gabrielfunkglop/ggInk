@@ -215,7 +215,15 @@ namespace gInk
             s.Custom("GRAY_BOARD1", p => { int[] t; if (Settings.TryInts(p, 4, out t)) Array.Copy(t, Gray1, 4); }, () => Settings.JoinInts(Gray1));
             s.Custom("GRAY_BOARD2", p => { int[] t; if (Settings.TryInts(p, 4, out t)) Array.Copy(t, Gray2, 4); }, () => Settings.JoinInts(Gray2));
             s.Custom("TOOLBAR_MOREMENU", p => ToolbarMoreMenu = !Settings.IsFalse(p), () => Settings.FormatBool(ToolbarMoreMenu));
-            s.Custom("TOOLBAR_COLOR", p => { int[] t; if (Settings.TryInts(p, 4, out t)) Array.Copy(t, ToolbarBGColor, 4); }, () => Settings.JoinInts(ToolbarBGColor));
+            s.Custom("TOOLBAR_COLOR",
+                p =>
+                {
+                    int[] t;
+                    // upstream's old default (WhiteSmoke) is kept out: ggInk's icons are drawn for a dark toolbar
+                    if (Settings.TryInts(p, 4, out t) && !(t[1] == 245 && t[2] == 245 && t[3] == 245))
+                        Array.Copy(t, ToolbarBGColor, 4);
+                },
+                () => Settings.JoinInts(ToolbarBGColor));
             s.Custom("TOOLBAR_DIRECTION",
                 p =>
                 {
@@ -304,6 +312,7 @@ namespace gInk
             s.Int("SNAP_IN_POINTER_PRESSTWICE_KEY", () => (int)SnapInPointerPressTwiceKey, v => SnapInPointerPressTwiceKey = (SnapInPointerKeys)v);
             s.Bool("SWAP_SNAPSHOT_BEHAVIORS", () => SwapSnapsBehaviors, v => SwapSnapsBehaviors = v);
             s.Bool("DIRECTX", () => DirectX, v => DirectX = v);
+            s.Int("REDRAW_FPS", () => RedrawFps, v => RedrawFps = v, FormDisplay.MinRedrawFps, FormDisplay.MaxRedrawFps);
             s.ReadOnly("WINDOWMODE_UNSELECTED", p => { int[] t; if (Settings.TryInts(p, 4, out t)) WindowModeBorderUnselected = Settings.ArgbFrom(t); });
             s.ReadOnly("WINDOWMODE_SELECTED", p => { int[] t; if (Settings.TryInts(p, 4, out t)) WindowModeBorderSelected = Settings.ArgbFrom(t); });
             s.ReadOnly("ERASE_ON_FOCUSLOST", p => { if (Settings.IsTrue(p)) EraseOnLoosingFocus = true; });
