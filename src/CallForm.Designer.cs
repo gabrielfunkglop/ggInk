@@ -45,7 +45,7 @@ namespace gInk
             this.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
             this.BackColor = System.Drawing.Color.White;
             this.BackgroundImageLayout = System.Windows.Forms.ImageLayout.Stretch;
-            this.ClientSize = new System.Drawing.Size(120, 36);
+            this.ClientSize = new System.Drawing.Size(56, 56);
             this.ControlBox = false;
             this.DoubleBuffered = true;
             this.Font = new System.Drawing.Font("Microsoft Sans Serif", 3F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
@@ -54,19 +54,14 @@ namespace gInk
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.Name = "CallForm";
-            this.Opacity = 0.5D;
             this.ShowIcon = false;
             this.ShowInTaskbar = false;
             this.SizeGripStyle = System.Windows.Forms.SizeGripStyle.Hide;
             this.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
-            this.Text = "ppInk";
+            this.Text = "ggInk";
             this.TopMost = true;
-            this.TransparencyKey = System.Drawing.Color.White;
             this.Activated += new System.EventHandler(this.CallForm_Activated);
-            this.Paint += new System.Windows.Forms.PaintEventHandler(this.CallForm_Paint);
             this.KeyPress += new System.Windows.Forms.KeyPressEventHandler(this.CallForm_KeyPress);
-            this.MouseMove += new System.Windows.Forms.MouseEventHandler(this._MouseMove);
-            this.MouseUp += new System.Windows.Forms.MouseEventHandler(this.CallForm_MouseUp);
             this.ResumeLayout(false);
 
         }

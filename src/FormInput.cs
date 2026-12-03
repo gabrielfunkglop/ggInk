@@ -25,6 +25,7 @@ namespace gInk
         public FormInput(string caption, string label, string txt, bool ML, gInk.Root rt = null, Microsoft.Ink.Stroke stk = null, bool invisible = false)
         {
             InitializeComponent();
+            Theme.Apply(this);
             
             // local
             this.btOK.Text = rt.Local.ButtonOkText;
@@ -68,22 +69,22 @@ namespace gInk
             {
                 FontBtn.Visible = true;
                 ColorBtn.Visible = true;
-                boxingCb.Visible = true;// !stk.ExtendedProperties.Contains(Root.ISTAG_GUID);
+                boxingCb.Visible = true;// !stk.Info().IsTag;
 
-                FontDlg.Font = new Font((string)stk.ExtendedProperties[Root.TEXTFONT_GUID].Data, (float)(double)stk.ExtendedProperties[Root.TEXTFONTSIZE_GUID].Data,
-                                        (System.Drawing.FontStyle)stk.ExtendedProperties[Root.TEXTFONTSTYLE_GUID].Data);
+                FontDlg.Font = new Font(stk.Info().TextFont, (float)stk.Info().TextFontSize,
+                                        stk.Info().TextFontStyle);
                 InputML.TextChanged += new System.EventHandler(this.InputML_TextChanged);
-                int i = (stk.ExtendedProperties.Contains(Root.ISSTROKE_GUID) ? 1 : 0) +
-                        (stk.ExtendedProperties.Contains(Root.ISFILLEDWHITE_GUID) ? 2 : 0) +
-                        (stk.ExtendedProperties.Contains(Root.ISFILLEDBLACK_GUID) ? 4 : 0);
+                int i = (stk.Info().IsStroke ? 1 : 0) +
+                        (stk.Info().IsFilledWhite ? 2 : 0) +
+                        (stk.Info().IsFilledBlack ? 4 : 0);
                 boxingCb.Text = boxingCb.Items[i].ToString();
 
                 Saved_Txt = InputML.Text;
                 Saved_Da = stk.DrawingAttributes.Clone();
                 Saved_Font = (Font)FontDlg.Font.Clone();
-                Saved_Frame = stk.ExtendedProperties.Contains(Root.ISSTROKE_GUID);
-                Saved_White = stk.ExtendedProperties.Contains(Root.ISFILLEDWHITE_GUID);
-                Saved_Black = stk.ExtendedProperties.Contains(Root.ISFILLEDBLACK_GUID);
+                Saved_Frame = stk.Info().IsStroke;
+                Saved_White = stk.Info().IsFilledWhite;
+                Saved_Black = stk.Info().IsFilledBlack;
                 if (ML)
                     InputML.SelectAll();
                 else
@@ -111,9 +112,9 @@ namespace gInk
         {
             if (FontDlg.ShowDialog() == DialogResult.OK)
             {
-                stroke.ExtendedProperties.Add(Root.TEXTFONT_GUID, FontDlg.Font.Name);
-                stroke.ExtendedProperties.Add(Root.TEXTFONTSIZE_GUID, (double)FontDlg.Font.Size);
-                stroke.ExtendedProperties.Add(Root.TEXTFONTSTYLE_GUID, FontDlg.Font.Style);
+                stroke.Info().TextFont = FontDlg.Font.Name;
+                stroke.Info().TextFontSize = (double)FontDlg.Font.Size;
+                stroke.Info().TextFontStyle = FontDlg.Font.Style;
                 string st=InputML.Text;
                 // to run event for refresh
                 InputML.Text = "";InputML.Text = st;
@@ -138,9 +139,9 @@ namespace gInk
         {
             string t = ((TextBox)sender).Text;
             if (t.Length == 0) t = " ";
-            stroke.ExtendedProperties.Remove(Root.TEXT_GUID);
-            stroke.ExtendedProperties.Add(Root.TEXT_GUID, t);
-            if(!stroke.ExtendedProperties.Contains(Root.ISTAG_GUID))
+            stroke.Info().Clear(Root.TEXT_GUID);
+            stroke.Info().Text = t;
+            if(!stroke.Info().IsTag)
                 Root.FormCollection.ComputeTextBoxSize(ref stroke);
             Root.FormDisplay.ClearCanvus();
             Root.FormDisplay.DrawStrokes();
@@ -162,30 +163,30 @@ namespace gInk
             if(stroke != null )
             {
                 InputML.Text = Saved_Txt;
-                stroke.ExtendedProperties.Add(Root.TEXTFONT_GUID, Saved_Font.Name);
-                stroke.ExtendedProperties.Add(Root.TEXTFONTSIZE_GUID, (double)Saved_Font.Size);
-                stroke.ExtendedProperties.Add(Root.TEXTFONTSTYLE_GUID, Saved_Font.Style);
+                stroke.Info().TextFont = Saved_Font.Name;
+                stroke.Info().TextFontSize = (double)Saved_Font.Size;
+                stroke.Info().TextFontStyle = Saved_Font.Style;
                 Root.FormCollection.ComputeTextBoxSize(ref stroke);
                 stroke.DrawingAttributes = Saved_Da;
                 if (Saved_Frame)
-                    stroke.ExtendedProperties.Add(Root.ISSTROKE_GUID, true);
+                    stroke.Info().IsStroke = true;
                 else
-                    try { stroke.ExtendedProperties.Remove(Root.ISSTROKE_GUID); } catch { }
+                    stroke.Info().IsStroke = false;
 
                 if (Saved_Black)
                 {
-                    try { stroke.ExtendedProperties.Remove(Root.ISFILLEDWHITE_GUID); } catch { }
-                    stroke.ExtendedProperties.Add(Root.ISFILLEDBLACK_GUID, true);
+                    stroke.Info().IsFilledWhite = false;
+                    stroke.Info().IsFilledBlack = true;
                 }
                 else if (Saved_White)
                 {
-                    try { stroke.ExtendedProperties.Remove(Root.ISFILLEDBLACK_GUID); } catch { }
-                stroke.ExtendedProperties.Add(Root.ISFILLEDWHITE_GUID, true);
+                    stroke.Info().IsFilledBlack = false;
+                stroke.Info().IsFilledWhite = true;
                 }
                 else
                 {
-                    try { stroke.ExtendedProperties.Remove(Root.ISFILLEDBLACK_GUID); } catch { }
-                    try { stroke.ExtendedProperties.Remove(Root.ISFILLEDWHITE_GUID); } catch { }
+                    stroke.Info().IsFilledBlack = false;
+                    stroke.Info().IsFilledWhite = false;
                 }
             }
         }
@@ -194,24 +195,24 @@ namespace gInk
         {
             int i = boxingCb.Items.IndexOf(boxingCb.Text);
             if ((i&1)!=0)
-                stroke.ExtendedProperties.Add(Root.ISSTROKE_GUID, true);
+                stroke.Info().IsStroke = true;
             else
-                try { stroke.ExtendedProperties.Remove(Root.ISSTROKE_GUID); } catch { }
+                stroke.Info().IsStroke = false;
 
             if ((i & 4) != 0)
             {
-                try { stroke.ExtendedProperties.Remove(Root.ISFILLEDWHITE_GUID); } catch { }
-                stroke.ExtendedProperties.Add(Root.ISFILLEDBLACK_GUID, true);
+                stroke.Info().IsFilledWhite = false;
+                stroke.Info().IsFilledBlack = true;
             }
             else if ((i & 2) != 0)
             {
-                try { stroke.ExtendedProperties.Remove(Root.ISFILLEDBLACK_GUID); } catch { }
-                stroke.ExtendedProperties.Add(Root.ISFILLEDWHITE_GUID, true);
+                stroke.Info().IsFilledBlack = false;
+                stroke.Info().IsFilledWhite = true;
             }
             else
             {
-                try { stroke.ExtendedProperties.Remove(Root.ISFILLEDBLACK_GUID); } catch { }
-                try { stroke.ExtendedProperties.Remove(Root.ISFILLEDWHITE_GUID); } catch { }
+                stroke.Info().IsFilledBlack = false;
+                stroke.Info().IsFilledWhite = false;
             }
             Root.FormDisplay.ClearCanvus();
             Root.FormDisplay.DrawStrokes();

@@ -31,6 +31,14 @@ namespace gInk
 		Label[] lbHotkeyPens = new Label[Root.MaxPenCount];
 		HotkeyInputBox[] hiPens = new HotkeyInputBox[Root.MaxPenCount];
 
+        HotkeyInputBox HotkeyBox(string name)
+        {
+            Control[] found = Controls.Find(name, true);
+            if (found.Length == 0 || !(found[0] is HotkeyInputBox))
+                throw new InvalidOperationException("HotkeyMap names a missing Options control: " + name);
+            return (HotkeyInputBox)found[0];
+        }
+
         Bitmap[] ToolBarOrientationIcons = { gInk.Properties.Resources.toolbar2Left, gInk.Properties.Resources.toolbar2Right,
                                              gInk.Properties.Resources.toolbar2Up, gInk.Properties.Resources.toolbar2Down };
 
@@ -105,6 +113,402 @@ namespace gInk
             pboxDefaultTagColor.Left = DefaultTagColorCb.Right + 3;
             pboxDefaultTagColor.Top = DefaultTagColorCb.Top;
             pboxDefaultTagColor.Click += pboxFont_Click;
+
+            LayoutGeneralTab();  // before the theme, so the new section boxes get styled too
+            Theme.Apply(this);   // after the pen rows and colour boxes above are created
+            Theme.AnimateHover(this);
+            TabFade.Attach(VideoTabCtrl);
+            if (ToolbarDwg.BackgroundImage != null)
+                ToolbarDwg.BackgroundImage = Theme.Lighten(ToolbarDwg.BackgroundImage);
+        }
+
+        // ---------------------------------------------------------------------------------------
+        // Layout of the former "General" page. The designer still holds the controls (and their
+        // events), but it put everything on one crowded page; here the settings are split over
+        // separate tabs (General, Toolbar, Snapshot, Text and Arrows, Drawing Aids), each made of
+        // titled sections, and the note + Save button move to a bar under the tabs so saving is
+        // reachable from every tab. On the Toolbar tab, the old picture of the toolbar with tiny
+        // checkboxes under it is replaced by one animated tile per button (OptionsUI.cs); the
+        // designer's checkboxes stay, hidden, as the model, so the load/save code is unchanged.
+        // ---------------------------------------------------------------------------------------
+        GroupBox grpToolbar, grpToolbarLook, grpToolbarBehaviour, grpGeneral, grpSnapshot, grpText, grpMagnet;
+        TabPage tpToolbar, tpSnapshot, tpText, tpTools;
+        Panel ToolbarColorSwatch;
+        GlyphButton[] OrientationBtns;
+
+        private void LayoutGeneralTab()
+        {
+            // designer coordinates have already been scaled by AutoScaleMode.Font; scale ours the same way
+            float k = AutoScaleDimensions.Width > 0 ? CurrentAutoScaleDimensions.Width / AutoScaleDimensions.Width : 1f;
+            Func<int, int> S = v => (int)Math.Round(v * k);
+
+            Action<Control, Control, int, int> put = (parent, c, px, py) =>
+            {
+                if (c.Parent != parent)
+                {
+                    if (c.Parent != null) c.Parent.Controls.Remove(c);
+                    parent.Controls.Add(c);
+                }
+                c.Location = new Point(S(px), S(py));
+            };
+            Func<TabPage, string, int, int, int, int, GroupBox> section = (page, title, px, py, w, h) =>
+            {
+                GroupBox g = new GroupBox();
+                g.Text = title;
+                g.Location = new Point(S(px), S(py));
+                g.Size = new Size(S(w), S(h));
+                page.Controls.Add(g);
+                return g;
+            };
+            Action<TabPage, GroupBox, int, int, int, int> place = (page, g, px, py, w, h) =>
+            {
+                if (g.Parent != page) { if (g.Parent != null) g.Parent.Controls.Remove(g); page.Controls.Add(g); }
+                g.Location = new Point(S(px), S(py));
+                g.Size = new Size(S(w), S(h));
+            };
+            Func<Control, string, int, int, Label> label = (parent, text, px, py) =>
+            {
+                Label l = new Label();
+                l.AutoSize = true;
+                l.Text = text;
+                parent.Controls.Add(l);
+                l.Location = new Point(S(px), S(py));
+                return l;
+            };
+            Func<string, TabPage> newPage = title =>
+            {
+                TabPage p = new TabPage(title);
+                p.Padding = tabPage1.Padding;
+                p.Margin = tabPage1.Margin;
+                p.BackColor = tabPage1.BackColor;
+                return p;
+            };
+
+            tabPage1.Text = "General";
+            tpToolbar = newPage("Toolbar");
+            tpSnapshot = newPage("Snapshot");
+            tpText = newPage("Text and Arrows");
+            tpTools = newPage("Drawing Aids");
+            // TabPages.Insert is ignored until the tab control has a handle, so rebuild the list in order
+            List<TabPage> pages = new List<TabPage>();
+            foreach (TabPage tp in VideoTabCtrl.TabPages) pages.Add(tp);
+            pages.InsertRange(pages.IndexOf(tabPage1) + 1, new[] { tpToolbar, tpSnapshot, tpText, tpTools });
+            VideoTabCtrl.TabPages.Clear();
+            VideoTabCtrl.TabPages.AddRange(pages.ToArray());
+            VideoTabCtrl.SelectedIndex = 0;
+
+            const int M = 14;           // page margin
+            const int GAP = 14;         // between sections
+            const int COLW = 478;       // column width (two columns per page)
+            const int FULLW = 2 * COLW + GAP;
+            const int L = 14;           // left padding inside a section
+            const int TOP = 30;         // first row inside a section (below its title)
+            const int ROW = 36;         // row pitch
+            const int FIELD = 200;      // x of the input column inside a section
+            int col1 = M, col2 = M + COLW + GAP;
+
+            // ---- Toolbar: buttons ---------------------------------------------------------------
+            // the old picture of the toolbar and the controls drawn against it are no longer shown
+            foreach (Control c in new Control[] { ToolBarColorLbl, ToolbarDwg, ToolbarOrientationBtn, panel1 })
+            {
+                put(tpToolbar, c, 0, 0);
+                c.Visible = false;
+            }
+
+            const int COLS = 7, TGAP = 10, TILEH = 100;
+            int tileW = (FULLW - 2 * L - (COLS - 1) * TGAP) / COLS;
+            Action<Graphics, PointF, float, Color> penWidthIcon = (g, c, size, col) =>
+            {
+                // three strokes of growing width (the icon font has no "line thickness" glyph)
+                float w = size * 0.8f, x0 = c.X - w / 2;
+                using (Pen p = new Pen(col))
+                {
+                    p.StartCap = p.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                    float[] widths = { 1.2f, 3f, 5.5f };
+                    for (int i = 0; i < 3; i++)
+                    {
+                        p.Width = widths[i] * size / 30f;
+                        float yy = c.Y - size * 0.28f + i * size * 0.28f;
+                        g.DrawLine(p, x0, yy, x0 + w, yy);
+                    }
+                }
+            };
+            var tiles = new[]
+            {
+                Tuple.Create((Control)cbToolsEnabled,    "\uEE56", "Drawing tools"),
+                Tuple.Create((Control)cbEraserEnabled,   "\uE75C", "Eraser"),
+                Tuple.Create((Control)cbPanEnabled,      "\uE7C2", "Pan"),
+                Tuple.Create((Control)ZoomEnabledCb,     "\uE8A3", "Zoom"),
+                Tuple.Create((Control)cbPointerEnabled,  "\uE8B0", "Pointer"),
+                Tuple.Create((Control)cbWidthEnabled,    "",       "Pen width"),
+                Tuple.Create((Control)cbInkVisibleEnabled,"\uED1A","Hide ink"),
+                Tuple.Create((Control)cbSnapEnabled,     "\uE722", "Snapshot"),
+                Tuple.Create((Control)cbUndoEnabled,     "\uE7A7", "Undo"),
+                Tuple.Create((Control)cbClearEnabled,    "\uE74D", "Clear"),
+                Tuple.Create((Control)cbPagesEnabled,    "\uE8C8", "Pages"),
+                Tuple.Create((Control)cbLoadSaveEnabled, "\uE74E", "Load / save"),
+                Tuple.Create((Control)ColorPickerEnaCb,  "\uEF3C", "Colour picker"),
+            };
+            int rows = (tiles.Length + COLS - 1) / COLS;
+            grpToolbar = section(tpToolbar, "Buttons", M, M, FULLW, TOP + rows * TILEH + (rows - 1) * TGAP + 16);
+            int zoomLast = 3;
+            for (int i = 0; i < tiles.Length; i++)
+            {
+                Control model = tiles[i].Item1;
+                ToolTile tile = new ToolTile();
+                tile.Glyph = tiles[i].Item2;
+                tile.Text = tiles[i].Item3;
+                if (model == cbWidthEnabled) tile.DrawIcon = penWidthIcon;
+                tile.Size = new Size(S(tileW), S(TILEH));
+                put(grpToolbar, tile, L + (i % COLS) * (tileW + TGAP), TOP + (i / COLS) * (TILEH + TGAP));
+                tile.TabIndex = i;
+
+                CheckBox cb = model as CheckBox;
+                if (cb != null)
+                {
+                    put(tpToolbar, cb, 0, 0);
+                    cb.Visible = false;
+                    tile.Checked = cb.Checked;
+                    tile.CheckedChanged += (s, e) => { if (cb.Checked != tile.Checked) cb.Checked = tile.Checked; };
+                    cb.CheckedChanged += (s, e) => tile.SetChecked(cb.Checked, true, false);
+                }
+                else // zoom: the tile switches zoom off/on, the list inside it picks the mode
+                {
+                    tile.BottomInset = S(30);
+                    ComboBox zc = (ComboBox)model;
+                    put(tile, zc, 8, TILEH - 32);
+                    zc.Width = S(tileW - 16);
+                    tile.Checked = zc.SelectedIndex > 0;
+                    tile.CheckedChanged += (s, e) =>
+                    {
+                        if (tile.Checked && zc.SelectedIndex <= 0) zc.SelectedIndex = Math.Min(zoomLast, zc.Items.Count - 1);
+                        else if (!tile.Checked && zc.SelectedIndex > 0) { zoomLast = zc.SelectedIndex; zc.SelectedIndex = 0; }
+                    };
+                    zc.SelectedIndexChanged += (s, e) => tile.SetChecked(zc.SelectedIndex > 0, true, false);
+                }
+            }
+            // the cliparts button and the "secondary toolbar" / "two lines" options move to Appearance
+            int y0 = M + (TOP + rows * TILEH + (rows - 1) * TGAP + 16) + GAP;
+
+            // ---- Toolbar: appearance -------------------------------------------------------------
+            grpToolbarLook = section(tpToolbar, "Appearance", col1, y0, COLW, 0);
+            const int LF = 130;         // input column in this narrower section
+            int y = TOP;
+            label(grpToolbarLook, "Background", L, y + 5);
+            ToolbarColorSwatch = new Panel();
+            ToolbarColorSwatch.BorderStyle = BorderStyle.FixedSingle;
+            ToolbarColorSwatch.Size = new Size(S(56), S(24));
+            ToolbarColorSwatch.Cursor = Cursors.Hand;
+            ToolbarColorSwatch.Tag = "notheme";
+            put(grpToolbarLook, ToolbarColorSwatch, LF, y + 1);
+            Button pickColor = new Button();
+            pickColor.Text = "Change…";
+            pickColor.Size = new Size(S(100), S(26));
+            put(grpToolbarLook, pickColor, LF + 66, y);
+            EventHandler pick = (s, e) => ToolbarDwg_Click(ToolbarDwg, EventArgs.Empty);
+            pickColor.Click += pick;
+            ToolbarColorSwatch.Click += pick;
+            ToolbarColorSwatch.BackColor = Color.FromArgb(255, ToolbarDwg.BackColor);
+            ToolbarDwg.BackColorChanged += (s, e) => ToolbarColorSwatch.BackColor = Color.FromArgb(255, ToolbarDwg.BackColor);
+            y += ROW;
+
+            label(grpToolbarLook, "Height", L, y + 5);
+            put(grpToolbarLook, ToolBarHeight, LF, y + 2);
+            ToolBarHeight.Width = S(56);
+            put(grpToolbarLook, lblToolbarHeight, LF + 66, y - 1);
+            lblToolbarHeight.ForeColor = Theme.Muted;
+            y += ROW + 4;
+
+            label(grpToolbarLook, "Orientation", L, y + 6);
+            string[] arrows = { "\uE72B", "\uE72A", "\uE74A", "\uE74B" };   // toLeft, toRight, toUp, toDown
+            string[] tips = { "Unfolds to the left", "Unfolds to the right", "Unfolds upwards", "Unfolds downwards" };
+            OrientationBtns = new GlyphButton[4];
+            for (int i = 0; i < 4; i++)
+            {
+                int o = i;
+                GlyphButton gb = new GlyphButton();
+                gb.Glyph = arrows[i];
+                gb.Size = new Size(S(40), S(30));
+                put(grpToolbarLook, gb, LF + i * 46, y);
+                toolTip.SetToolTip(gb, tips[i]);
+                gb.Click += (s, e) =>
+                {
+                    Root.ToolbarOrientation = o;
+                    ToolbarOrientationBtn.BackgroundImage = ToolBarOrientationIcons[o];
+                };
+                gb.Selected = (i == Root.ToolbarOrientation);
+                OrientationBtns[i] = gb;
+            }
+            ToolbarOrientationBtn.BackgroundImageChanged += (s, e) =>
+            {
+                for (int i = 0; i < 4; i++) OrientationBtns[i].Selected = (i == Root.ToolbarOrientation);
+            };
+            y += ROW + 4;
+
+            put(grpToolbarLook, SubToolsBar_cb, L, y);
+            put(grpToolbarLook, PensOnTwoLinesCb, LF + 120, y);
+            y += ROW - 4;
+
+            label(grpToolbarLook, "Clipart slots", L, y + 8);
+            int cx = LF;
+            foreach (Button cbtn in new[] { Clip1Btn, Clip2Btn, Clip3Btn })
+            {
+                cbtn.Size = new Size(S(32), S(32));
+                put(grpToolbarLook, cbtn, cx, y);
+                cx += 40;
+            }
+            ClipartsSelBtn.Size = new Size(S(100), S(28));
+            put(grpToolbarLook, ClipartsSelBtn, cx + 8, y + 2);
+            y += 32 + 16;
+            grpToolbarLook.Height = S(y);
+
+            // ---- Toolbar: behaviour --------------------------------------------------------------
+            grpToolbarBehaviour = section(tpToolbar, "Behaviour", col2, y0, COLW, 0);
+            y = TOP;
+            foreach (CheckBox c in new[] { cbAllowDragging, StartFoldedCb, KeepUnfoldedPointerCb, AltTabActivateCb })
+            {
+                put(grpToolbarBehaviour, c, L, y);
+                y += ROW - 4;
+            }
+            grpToolbarBehaviour.Height = S(y + 8);
+
+            // ---- General: application settings + board ---------------------------------------------
+            grpGeneral = section(tabPage1, "Application", col1, M, COLW, 0);
+            y = TOP;
+            put(grpGeneral, lbLanguage, L, y + 3); put(grpGeneral, comboLanguage, FIELD, y);
+            comboLanguage.Width = S(COLW - FIELD - L);
+            y += ROW;
+            put(grpGeneral, lbCanvascursor, L, y + 3); put(grpGeneral, comboCanvasCursor, FIELD, y);
+            comboCanvasCursor.Width = S(COLW - FIELD - L);
+            y += ROW;
+            put(grpGeneral, APIRestLbl, L, y + 3); put(grpGeneral, APIRestEd, FIELD, y);
+            APIRestEd.Width = S(COLW - FIELD - L);
+            y += ROW + 4;
+            put(grpGeneral, cbWhiteIcon, L, y);
+            y += ROW - 4;
+            put(grpGeneral, ShowFloatingWinCb, L, y + 4);
+            SaveWindowPosBtn.Size = new Size(S(190), S(26));
+            put(grpGeneral, SaveWindowPosBtn, FIELD, y);
+            y += ROW + 4;
+            ActivateDbgWinBtn.Font = SaveWindowPosBtn.Font;
+            ActivateDbgWinBtn.Size = new Size(S(130), S(26));
+            ActivateDbgWinBtn.Text = ActivateDbgWinBtn.Text.Replace("\r\n", " ").Replace("\n", " ");
+            put(grpGeneral, ActivateDbgWinBtn, L, y);
+            y += 26 + 16;
+            grpGeneral.Height = S(y);
+
+            place(tabPage1, BoardBx, col2, M, COLW, TOP + ROW + 26 + 16);
+            put(BoardBx, BoardAtOpenLbl, L, TOP + 3);
+            put(BoardBx, BoardAtOpenCombo, FIELD, TOP);
+            BoardAtOpenCombo.Width = S(COLW - FIELD - L);
+            put(BoardBx, BoardCustColorLbl, L, TOP + ROW + 4);
+            put(BoardBx, panel2, FIELD, TOP + ROW);
+            panel2.Size = new Size(S(COLW - FIELD - L), S(26));
+            BoardCustColorPnl.Dock = DockStyle.Fill;
+
+            // ---- Snapshot ------------------------------------------------------------------------
+            grpSnapshot = section(tpSnapshot, "Snapshot", col1, M, COLW, 0);
+            y = TOP;
+            put(grpSnapshot, lbSnapshotsavepath, L, y);
+            y += 24;
+            const int TPL = 150;        // file-name template box
+            put(grpSnapshot, btSnapPath, L, y - 1);
+            btSnapPath.Size = new Size(S(26), S(23));
+            put(grpSnapshot, tbSnapPath, L + 32, y);
+            tbSnapPath.Width = S(COLW - L - 32 - 8 - TPL - L);
+            put(grpSnapshot, tbSnapFileTemplate, COLW - L - TPL, y);
+            tbSnapFileTemplate.Width = S(TPL);
+            y += ROW + 8;
+            put(grpSnapshot, OpenIntoSnapCb, L, y);
+            y += ROW - 4;
+            put(grpSnapshot, CaptStrokesOnlyCb, L, y);
+            y += ROW - 4;
+            put(grpSnapshot, SwapSnapsBehviorsCb, L, y);
+            y += 32 + 16;
+            grpSnapshot.Height = S(y);
+
+            // ---- Text and Arrows ----------------------------------------------------------------
+            grpText = section(tpText, "Text", col1, M, COLW, 0);
+            y = TOP;
+            int btnW = 150;
+            put(grpText, DefTxtLbl, L, y + 4);
+            put(grpText, DefaultFontBtn, FIELD, y); DefaultFontBtn.Width = S(btnW);
+            put(grpText, DefaultFontColorCb, FIELD + btnW + 12, y + 5);
+            y += ROW;
+            put(grpText, TextBackgroundLst, FIELD, y); TextBackgroundLst.Width = S(COLW - FIELD - L);
+            y += ROW + 12;
+            put(grpText, DefTagLbl, L, y + 4);
+            put(grpText, TagFontBtn, FIELD, y); TagFontBtn.Width = S(btnW);
+            put(grpText, DefaultTagColorCb, FIELD + btnW + 12, y + 5);
+            y += 23 + 16;
+            grpText.Height = S(y);
+            foreach (var pair in new[] { Tuple.Create(pboxDefaultFontColor, DefaultFontColorCb), Tuple.Create(pboxDefaultTagColor, DefaultTagColorCb) })
+            {
+                if (pair.Item1.Parent != grpText) { if (pair.Item1.Parent != null) pair.Item1.Parent.Controls.Remove(pair.Item1); grpText.Controls.Add(pair.Item1); }
+                pair.Item1.Left = pair.Item2.Right + S(4);
+                pair.Item1.Top = pair.Item2.Top;
+            }
+
+            place(tpText, ArrwGrp, col2, M, COLW, TOP + 26 + 16);
+            put(ArrwGrp, DefArrStartCb, L, TOP + 4);
+            put(ArrwGrp, NewArrowEditBtn, COLW - L - 100, TOP);
+            NewArrowEditBtn.Size = new Size(S(100), S(26));
+
+            // ---- Drawing aids: magnet, measurement | zoom, spot -----------------------------------
+            int hMag = TOP + 24 + 16;
+            grpMagnet = section(tpTools, "Magnet", col1, M, COLW, hMag);
+            y = TOP;
+            put(grpMagnet, MagnetLbl, L, y + 3);
+            int mx = COLW - L - 112;
+            put(grpMagnet, Magnet_TB, mx, y); Magnet_TB.Width = S(54);
+            put(grpMagnet, label2, mx + 58, y + 3);
+            put(grpMagnet, MagnetAngleEd, mx + 72, y); MagnetAngleEd.Width = S(30);
+            put(grpMagnet, label4, mx + 104, y + 3);
+
+            int hTwo = TOP + ROW + 20 + 16;    // sections with two rows
+            place(tpTools, MeasurementBox, col1, M + hMag + GAP, COLW, hTwo);
+            put(MeasurementBox, MeasureEnabledCb, COLW - 28, 0);  // enables the tool, sits on the frame like before
+            y = TOP;
+            put(MeasurementBox, Measuse1Lbl, L, y + 3);
+            put(MeasurementBox, Measure2ScaleEd, 84, y);
+            put(MeasurementBox, label3, 139, y + 3);
+            put(MeasurementBox, Measure2DigEd, 148, y);
+            put(MeasurementBox, Measure2UnitEd, 171, y);
+            y += ROW;
+            put(MeasurementBox, MeasureAngleCb, L, y);
+            put(MeasurementBox, MeasureWhileDrawing, FIELD, y);
+
+            place(tpTools, ZoomBox, col2, M, COLW, hTwo);
+            put(ZoomBox, ZoomDimLbl, L, TOP + 3);
+            put(ZoomBox, ZoomWidthEd, 70, TOP); ZoomWidthEd.Width = S(60);
+            put(ZoomBox, label1, 138, TOP + 3);
+            put(ZoomBox, ZoomHeightEd, 156, TOP); ZoomHeightEd.Width = S(60);
+            put(ZoomBox, ZoomScaleLbl, L, TOP + ROW + 3);
+            put(ZoomBox, ZoomScaleEd, 70, TOP + ROW);
+            put(ZoomBox, ZoomContinousCb, 156, TOP + ROW + 2);
+
+            place(tpTools, SpotLightBox, col2, M + hTwo + GAP, COLW, hTwo);
+            put(SpotLightBox, SpotColorPnl, L, TOP);
+            put(SpotLightBox, SpotOnAltCb, L + 28, TOP);
+            put(SpotLightBox, SpotRadLbl, L, TOP + ROW + 3);
+            put(SpotLightBox, SpotRadTb, L + 86, TOP + ROW);
+
+            // ---- Bar under the tabs: note + save (applies to every tab) ---------------------------
+            int barTop = VideoTabCtrl.Bottom + S(8);
+            this.ClientSize = new Size(this.ClientSize.Width, barTop + S(32) + S(10));
+            SaveConfigBtn.Size = new Size(S(170), S(32));
+            put(this, SaveConfigBtn, 0, 0);
+            SaveConfigBtn.Location = new Point(VideoTabCtrl.Right - SaveConfigBtn.Width, barTop);
+            put(this, lbNote, 0, 0);
+            lbNote.Left = VideoTabCtrl.Left + S(4);
+            PlaceNote();
+        }
+
+        // the note's translated text starts with blank lines that used to push it down; it is now
+        // trimmed and vertically centred on the save button
+        private void PlaceNote()
+        {
+            lbNote.Top = SaveConfigBtn.Top + (SaveConfigBtn.Height - lbNote.Height) / 2;
         }
 
         private void FormOptions_Load(object sender, EventArgs e)
@@ -113,7 +517,7 @@ namespace gInk
             ToolbarDwg.BackColor = Color.FromArgb(Root.ToolbarBGColor[0], Root.ToolbarBGColor[1], Root.ToolbarBGColor[2], Root.ToolbarBGColor[3]);
             ToolbarOrientationBtn.BackgroundImage = ToolBarOrientationIcons[Root.ToolbarOrientation];
             if(Root.StampFileNames.Count != Root.FormCollection.ClipartsDlg.ImageListViewer.Items.Count 
-                && MessageBox.Show(Root.Local.QuestionClipArtUpdate,"ppInk",MessageBoxButtons.YesNo)==DialogResult.Yes)
+                && MessageBox.Show(Root.Local.QuestionClipArtUpdate,Theme.AppName,MessageBoxButtons.YesNo)==DialogResult.Yes)
             {
                 Root.StampFileNames.Clear();
                 foreach (ListViewItem it in Root.FormCollection.ClipartsDlg.ImageListViewer.Items)
@@ -210,7 +614,7 @@ namespace gInk
             MeasureWhileDrawing.Checked = Root.MeasureWhileDrawing;
 
             APIRestEd.Text = Root.APIRestUrl;
-            APIRestEd.BackColor = Root.APIRest.IsListening() ? Color.White : Color.Orange;
+            APIRestEd.BackColor = Root.APIRest.IsListening() ? Theme.Input : Theme.Invalid;
 
             ToolBarHeight.Text = string.Format("{0:F1}", Root.ToolbarHeight * 100);
             //MoveToolBarCb.Checked = Root.AllowDraggingToolbar;
@@ -244,7 +648,7 @@ namespace gInk
 
             CaptStrokesOnlyCb.Checked = Root.StrokesOnlySnapshot;
 
-            lbNote.ForeColor = Color.Black;
+            lbNote.ForeColor = Theme.Muted;
 
             //lbPens[0] = lbPens0; lbPens[1] = lbPens1; lbPens[2] = lbPens2; lbPens[3] = lbPens3; lbPens[4] = lbPens4;
             //lbPens[5] = lbPens5; lbPens[6] = lbPens6; lbPens[7] = lbPens7; lbPens[8] = lbPens8; lbPens[9] = lbPens9;
@@ -328,45 +732,10 @@ namespace gInk
             SnapInPointerHoldCb.SelectedIndex = (int)(Root.SnapInPointerHoldKey);
             SnapInPointerTwiceCb.SelectedIndex = (int)(Root.SnapInPointerPressTwiceKey);
 
-            hiGlobal.Hotkey = Root.Hotkey_Global;
-            hiFadingToggle.Hotkey = Root.Hotkey_FadingToggle;
-            hiEraser.Hotkey = Root.Hotkey_Eraser;
-			hiPan.Hotkey = Root.Hotkey_Pan;
-			hiInkVisible.Hotkey = Root.Hotkey_InkVisible;
-			hiScaleRotate.Hotkey = Root.Hotkey_ScaleRotate;
-			hiSnapshot.Hotkey = Root.Hotkey_Snap;
-			hiUndo.Hotkey = Root.Hotkey_Undo;
-			hiRedo.Hotkey = Root.Hotkey_Redo;
-			hiClear.Hotkey = Root.Hotkey_Clear;
-            hiVideo.Hotkey = Root.Hotkey_Video;
-            hiDockUndock.Hotkey = Root.Hotkey_DockUndock;
-            hiClose.Hotkey = Root.Hotkey_Close;
-
-            hiToolHand.Hotkey = Root.Hotkey_Hand;
-            hiToolLine.Hotkey = Root.Hotkey_Line;
-            hiToolRect.Hotkey = Root.Hotkey_Rect;
-            hiToolOval.Hotkey = Root.Hotkey_Oval;
-            hiToolArrow.Hotkey = Root.Hotkey_Arrow;
-            hiToolNumb.Hotkey = Root.Hotkey_Numb;
-            HiToolText.Hotkey = Root.Hotkey_Text;
-            hiToolEdit.Hotkey = Root.Hotkey_Edit;
-            hiToolMagnet.Hotkey = Root.Hotkey_Magnet;
-            hiToolClipArt.Hotkey = Root.Hotkey_ClipArt;
-            hiToolClipArt1.Hotkey = Root.Hotkey_ClipArt1;
-            hiToolClipArt2.Hotkey = Root.Hotkey_ClipArt2;
-            hiToolClipArt3.Hotkey = Root.Hotkey_ClipArt3;
-            hiPrevPage.Hotkey = Root.Hotkey_PagePrev;
-            hiNextPage.Hotkey = Root.Hotkey_PageNext;
-            hiLoadStrokes.Hotkey = Root.Hotkey_LoadStrokes;
-            hiSaveStrokes.Hotkey = Root.Hotkey_SaveStrokes;
-
-            hiZoom.Hotkey = Root.Hotkey_Zoom;
-            hiPenWidthPlus.Hotkey = Root.Hotkey_PenWidthPlus;
-            hiPenWidthMinus.Hotkey = Root.Hotkey_PenWidthMinus;
-            hiColorPickup.Hotkey = Root.Hotkey_ColorPickup;
-            hiColorEdit.Hotkey = Root.Hotkey_ColorEdit;
-            hiLineStyle.Hotkey = Root.Hotkey_LineStyle;
-            hiLasso.Hotkey = Root.Hotkey_Lasso;
+            // every named hotkey with a box in this dialog edits Root's Hotkey object in place
+            foreach (HotkeyDef def in HotkeyMap.All)
+                if (def.OptionsBox != null)
+                    HotkeyBox(def.OptionsBox).Hotkey = Root.Hotkeys[def.Id];
 
             CbHKRot_Stroke.Checked = (Root.LineStyleRotateEnabled & (int)(CbHKRot_Stroke.Tag)) != 0;
             CbHKRot_Solid.Checked = (Root.LineStyleRotateEnabled & (int)(CbHKRot_Solid.Tag)) != 0;
@@ -382,7 +751,6 @@ namespace gInk
 
             CreateM3u.Checked = Root.CreateM3U;
             M3UIndexOnUndockCb.Checked = Root.CreateIndexOnUndock;
-            hiCreateM3UIndex.Hotkey = Root.Hotkey_CreateIndex;
             M3UIndexDefaultTxt.Text = Root.IndexDefaultText;
             UndockOnM3UIndexCb.Checked = Root.UndockOnIndexCreate;
             NoEditM3UIndexCb.Checked = Root.NoEditM3UEntry;
@@ -420,17 +788,18 @@ namespace gInk
                 if (i < 0) i = sin.Length;
                 return sin.Substring(0, i);
             }
-			this.Text = Root.Local.MenuEntryOptions + " - ppInk";
-			VideoTabCtrl.TabPages[0].Text = Root.Local.OptionsTabGeneral;
-			VideoTabCtrl.TabPages[1].Text = Root.Local.OptionsTabPens;
-			VideoTabCtrl.TabPages[2].Text = Root.Local.OptionsTabHotkeys;
+			this.Text = Root.Local.MenuEntryOptions + " - " + Theme.AppName;
+			tabPage1.Text = Root.Local.OptionsTabGeneral;
+			tabPage2.Text = Root.Local.OptionsTabPens;
+			tabPage3.Text = Root.Local.OptionsTabHotkeys;
             SubToolsBar_cb.Text = Root.Local.SubToolsBarCbText;
             PensOnTwoLinesCb.Text = Root.Local.OptionPensOnTwoLinesCb;
             this.ToolBarColorLbl.Text = Root.Local.OptionsGeneralToolBarColorText;
             this.ClipartsSelBtn.Text = shortTxt(Root.Local.ButtonNameClipArt);
             this.AltTabActivateCb.Text = Root.Local.OptionsGeneralAltTabActivateText;
             this.KeepUnfoldedPointerCb.Text = Root.Local.OptionsGeneralUnDockedInPointerText;
-            this.lblToolbarHeight.Text = Root.Local.OptionsGeneralToolbarHeight;
+            // drop the blank lines the old layout used as spacing
+            this.lblToolbarHeight.Text = string.Join("\n", Root.Local.OptionsGeneralToolbarHeight.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries));
 			this.lbLanguage.Text = Root.Local.OptionsGeneralLanguage;
 			this.lbCanvascursor.Text = Root.Local.OptionsGeneralCanvascursor;
 			this.lbSnapshotsavepath.Text = Root.Local.OptionsGeneralSnapshotsavepath;
@@ -461,7 +830,8 @@ namespace gInk
             MeasureAngleCb.Text = Root.Local.OptionMeasureAngle;
             MeasureWhileDrawing.Text = Root.Local.OptionMeasureWhileDrawing;
 
-            this.lbNote.Text = Root.Local.OptionsGeneralNotePenwidth;
+            this.lbNote.Text = Root.Local.OptionsGeneralNotePenwidth.Trim('\n', '\r');
+            PlaceNote();
 
             {
                 int i = 0;
@@ -624,11 +994,11 @@ namespace gInk
 					if (byte.TryParse(comboPensAlpha[p].Text, out o) && o >= 0 && o <= 255)
 					{
 						Root.PenAttr[p].Transparency = (byte)(255 - o);
-						comboPensAlpha[p].BackColor = Color.White;
+						comboPensAlpha[p].BackColor = Theme.Input;
 					}
 					else
 					{
-						comboPensAlpha[p].BackColor = Color.IndianRed;
+						comboPensAlpha[p].BackColor = Theme.Invalid;
 					}
 				}
 		}
@@ -642,11 +1012,11 @@ namespace gInk
                     			if (float.TryParse(comboPensWidth[p].Text.Replace(',', '.'), NumberStyles.AllowDecimalPoint , CultureInfo.InvariantCulture, out o) && o > 0 && o <= 3000)
 					{
 						Root.PenAttr[p].Width = o;
-						comboPensWidth[p].BackColor = Color.White;
+						comboPensWidth[p].BackColor = Theme.Input;
 					}
 					else
 					{
-						comboPensWidth[p].BackColor = Color.IndianRed;
+						comboPensWidth[p].BackColor = Theme.Invalid;
 					}
 				}
 		}
@@ -662,7 +1032,7 @@ namespace gInk
                     }
                     else
                     {
-                        try{ Root.PenAttr[p].ExtendedProperties.Remove(Root.FADING_PEN); }catch { };
+                        Root.PenAttr[p].ExtendedProperties.Unset(Root.FADING_PEN);;
                     }
                 }
         }
@@ -733,7 +1103,7 @@ namespace gInk
         private void cbWidthEnabled_CheckedChanged(object sender, EventArgs e)
 		{
 			Root.PenWidthEnabled = cbWidthEnabled.Checked;
-			lbNote.ForeColor = Color.Red;
+			lbNote.ForeColor = Theme.Warning;
 		}
 
 		private void cbEraserEnabled_CheckedChanged(object sender, EventArgs e)
@@ -878,11 +1248,11 @@ namespace gInk
         {
             float tempf;
             if (float.TryParse(((TextBox)sender).Text.Replace(",","."), NumberStyles.AllowDecimalPoint| NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out tempf))
-                ((TextBox)sender).BackColor = Color.White;
+                ((TextBox)sender).BackColor = Theme.Input;
             else
             {
                 e.Cancel = true;
-                ((TextBox)sender).BackColor = Color.Orange;
+                ((TextBox)sender).BackColor = Theme.Invalid;
                 ((TextBox)sender).Select();
             }
         }
@@ -1141,7 +1511,7 @@ namespace gInk
             }
             else
             {
-                tb.BackColor = Color.Orange;
+                tb.BackColor = Theme.Invalid;
                 e.Cancel = true;
             }
         }
@@ -1151,7 +1521,7 @@ namespace gInk
             if (Int32.TryParse(ZoomWidthEd.Text, out Root.ZoomWidth))
                 ZoomWidthEd.BackColor = SystemColors.Window;
             else
-                ZoomWidthEd.BackColor = Color.Orange;
+                ZoomWidthEd.BackColor = Theme.Invalid;
         }
 
         private void ZoomHeightEd_Validating(object sender, CancelEventArgs e)
@@ -1159,7 +1529,7 @@ namespace gInk
             if (Int32.TryParse(ZoomHeightEd.Text, out Root.ZoomHeight))
                 ZoomHeightEd.BackColor = SystemColors.Window;
             else
-                ZoomHeightEd.BackColor = Color.Orange;
+                ZoomHeightEd.BackColor = Theme.Invalid;
         }
 
         private void ZoomScaleEd_Validating(object sender, CancelEventArgs e)
@@ -1167,7 +1537,7 @@ namespace gInk
             if (float.TryParse(ZoomScaleEd.Text.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out Root.ZoomScale))
                 ZoomScaleEd.BackColor = SystemColors.Window;
             else
-                ZoomScaleEd.BackColor = Color.Orange;
+                ZoomScaleEd.BackColor = Theme.Invalid;
         }
 
         private void ZoomContinousCb_CheckedChanged(object sender, EventArgs e)
@@ -1277,13 +1647,13 @@ namespace gInk
             if (Root.APIRest.ChangeAddress(APIRestEd.Text))
             {
                 e.Cancel = false;
-                APIRestEd.BackColor = Color.White;
+                APIRestEd.BackColor = Theme.Input;
                 Root.APIRestUrl = APIRestEd.Text;
             }
             else
             {
                 e.Cancel = true;
-                APIRestEd.BackColor = Color.Orange;
+                APIRestEd.BackColor = Theme.Invalid;
                 Root.APIRest.ChangeAddress(Root.APIRestUrl);
             }
         }
@@ -1335,11 +1705,11 @@ namespace gInk
         {
             int tempi;
             if ((int.TryParse(((TextBox)sender).Text.Replace(",", "."), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out tempi))&& tempi>=0 && tempi<=9)
-                ((TextBox)sender).BackColor = Color.White;
+                ((TextBox)sender).BackColor = Theme.Input;
             else
             {
                 e.Cancel = true;
-                ((TextBox)sender).BackColor=Color.Orange;
+                ((TextBox)sender).BackColor = Theme.Invalid;
                 ((TextBox)sender).Select();
             }
         }
@@ -1506,11 +1876,11 @@ namespace gInk
             string s = Root.ExpandVarCmd(tbSnapFileTemplate.Text, 0, 0, 0, 0);
             if (s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             {
-                tbSnapFileTemplate.BackColor = Color.Orange;
+                tbSnapFileTemplate.BackColor = Theme.Invalid;
             }
             else
             {
-                tbSnapFileTemplate.BackColor = Color.White;
+                tbSnapFileTemplate.BackColor = Theme.Input;
             }
             toolTip.SetToolTip(tbSnapFileTemplate, "ex: " + s);
         }
@@ -1519,12 +1889,12 @@ namespace gInk
         {
             if (Root.ExpandVarCmd(tbSnapFileTemplate.Text,0,0,0,0).IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             {
-                tbSnapFileTemplate.BackColor = Color.Orange;
+                tbSnapFileTemplate.BackColor = Theme.Invalid;
                 e.Cancel = true;
             }
             else
             {
-                tbSnapFileTemplate.BackColor = Color.White;
+                tbSnapFileTemplate.BackColor = Theme.Input;
                 e.Cancel = false;
             }
         }
@@ -1539,11 +1909,11 @@ namespace gInk
             string s = Root.ExpandVarCmd(tbSnapPath.Text, 0, 0, 0, 0).Replace("/","\\");
             if (s.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
             {
-                tbSnapPath.BackColor = Color.Orange;
+                tbSnapPath.BackColor = Theme.Invalid;
             }
             else
             {
-                tbSnapPath.BackColor = Color.White;
+                tbSnapPath.BackColor = Theme.Input;
             }
             toolTip.SetToolTip(tbSnapPath, "ex: " + s);
         }

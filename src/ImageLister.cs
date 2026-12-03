@@ -32,6 +32,7 @@ namespace gInk
             Root = rt;
 
             InitializeComponent();
+            Theme.Apply(this);
             Initialize();
         }
 
@@ -66,7 +67,7 @@ namespace gInk
                 }
                 catch //(Exception ex)
                 {
-                    MessageBox.Show("Error Loading ClipArt image:\n" + Root.StampFileNames[i], "ppInk", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show("Error Loading ClipArt image:\n" + Root.StampFileNames[i], Theme.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
             ImageListViewer.LargeImageList.ImageSize = new Size(Root.StampSize, Root.StampSize);

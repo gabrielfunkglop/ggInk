@@ -98,6 +98,29 @@ namespace gInk
         public int FirstPenDisplayed;
 
         public DateTime MouseTimeDown;
+
+        /// <summary>
+        /// Shared start of every toolbar button click. Returns null when the click must be ignored (it ended a toolbar
+        /// drag); otherwise whether it was a long press (held longer than LongClickTime, or a right-click context menu).
+        /// Hotkeys and the REST API call the Cmd* methods directly with an explicit longPress instead.
+        /// </summary>
+        bool? BeginToolbarClick(ref object sender)
+        {
+            longClickTimer.Stop(); // the mouse-up can arrive after the long-click timer fired
+            bool forcedLong = false;
+            if (sender is ContextMenu)
+            {
+                sender = (sender as ContextMenu).SourceControl;
+                forcedLong = true;
+            }
+            if (ToolbarMoved)
+            {
+                ToolbarMoved = false;
+                return null;
+            }
+            return forcedLong || (sender != null && (DateTime.Now - MouseTimeDown).TotalSeconds > Root.LongClickTime);
+        }
+
         public object MouseDownButtonObject;
         public int ButtonsEntering = 0;  // -1 = exiting
         public int gpButtonsLeft, gpButtonsTop, gpButtonsWidth, gpButtonsHeight; // the default location, fixed
@@ -109,12 +132,10 @@ namespace gInk
         public int PrimaryLeft, PrimaryTop;
 
         public int LastPenSelected = 0;
-        public int SavedTool = -1;
-        public int SavedFilled = -1;
-        public int SavedPen = -1;
-        private int PolyLineLastX = Int32.MinValue;
-        private int PolyLineLastY = Int32.MinValue;
-        private Stroke PolyLineInProgress = null;
+        public int SavedTool { get { return Root.ToolState.SavedTool; } set { Root.ToolState.SavedTool = value; } }
+        public int SavedFilled { get { return Root.ToolState.SavedFilling; } set { Root.ToolState.SavedFilling = value; } }
+        public int SavedPen { get { return Root.ToolState.SavedPen; } set { Root.ToolState.SavedPen = value; } }
+        public readonly PolyLineTool Poly = new PolyLineTool();
         private bool FromHandToLineOnShift = false;
 
         public bool SnapWithoutClosing = false;
@@ -134,7 +155,7 @@ namespace gInk
         public ImageLister ClipartsDlg;
         private Object btClipSel;
 
-        private List<Stroke> FadingList = new List<Stroke>();
+        internal List<Stroke> FadingList = new List<Stroke>();
 
         public ZoomForm ZoomForm = new ZoomForm();
         private Bitmap ZoomImage, ZoomImage2;
@@ -153,20 +174,30 @@ namespace gInk
         public Strokes StrokesSelection, InprogressSelection;
         public bool AppendToSelection;
 
-        public Stroke LineForPatterns = null;
-        public int PatternLineSteps = -1;          //0 = getSize ; 1 = getDistance; 2 = getStroke
-        public Bitmap PatternImage = null;
-        public bool RotatingOnLine = false;
-        public ListPoint PatternPoints = new List<Point>();
+        public readonly PatternLineTool Pattern = new PatternLineTool();
         public List<ListPoint> StoredPatternPoints = new List<ListPoint>();
-        public int PatternLastPtIndex = -1;
-        public double PatternLastPtRemain = 0;
-        public double PatternDist = double.MaxValue;
 
         public List<Bitmap> StoredArrowImages = new List<Bitmap>();
 
-        public int PageIndex = 0;
-        public int PageMax = 0;
+        InkDocument document;
+        /// <summary>The strokes being drawn: undo history per page, pages, autosave.</summary>
+        public InkDocument Document
+        {
+            get
+            {
+                if (document == null)
+                    document = new InkDocument(() => IC?.Ink)
+                    {
+                        SaveFile = SaveStrokes,
+                        LoadFile = LoadStrokes,
+                        ClearBoard = () => CmdClear(false),
+                        StrokesFolder = () => Root.SaveStrokesPath,
+                    };
+                return document;
+            }
+        }
+        public int PageIndex { get { return Document.PageIndex; } }
+        public int PageMax { get { return Document.PageCount - 1; } }
 
         public static double Measure2Scale = Root.Measure2Scale;
 
@@ -376,7 +407,7 @@ namespace gInk
             b1 = PrepareArrowBitmap(tail, col, 0, (int)Math.Round(WidthForHalfDiag), (float)(-45.0 * Math.PI / 180.0), out j);
 
             g.DrawImage(b1, new Rectangle(0, (int)(.375 * b.Height), (int)(.75 * b.Width), (int)(.75 * b.Height)), (int)(.375 * b1.Width), 0, (int)(.75 * b1.Width), (int)(.75 * b1.Height), GraphicsUnit.Pixel);
-            Pen p = new Pen(col, 2);
+            Pen p = new Pen(col, Math.Max(2f, b.Width / 24f));
             g.DrawLine(p, (1F - .25F * i / 150.0F) * b.Width, (.25F * i / 150.0F) * b.Height, (.25F * j / 150.0F) * b.Width, (1F - .25F * j / 150.0F) * b.Height);
             b1.Dispose();
             g.Dispose();
@@ -583,6 +614,9 @@ namespace gInk
                     ct.ContextMenu.Popup += new EventHandler(this.btAllButtons_RightClick);
                 }
             }
+            CreateMoreButton();
+            Theme.Style(toolTip);
+
             PenModifyDlg = new PenModifyDlg(Root); // It seems to be a little long to build so we prepare it.
 
             Btn_SubTools = new Button[] { Btn_SubTool0, Btn_SubTool1, Btn_SubTool2, Btn_SubTool3, Btn_SubTool4, Btn_SubTool5, Btn_SubTool6, Btn_SubTool7 };
@@ -596,6 +630,86 @@ namespace gInk
             return hl * 0.037795280352161 * Measure2Scale;
         }
 
+
+        // ---------------------------------------------------------------- "More" menu (Save / Load / Pages)
+        public Button btMore;
+        private ContextMenuStrip MoreMenu;
+
+        private bool UseMoreMenu
+        {
+            get { return Root.ToolbarMoreMenu && (Root.PagesEnabled || Root.LoadSaveEnabled); }
+        }
+
+        private void CreateMoreButton()
+        {
+            btMore = new Button();
+            btMore.Name = "btMore";
+            btMore.FlatStyle = FlatStyle.Flat;
+            btMore.FlatAppearance.BorderSize = 0;
+            btMore.FlatAppearance.MouseOverBackColor = Color.Transparent;
+            btMore.FlatAppearance.MouseDownBackColor = Color.Transparent;
+            btMore.BackColor = Color.Transparent;
+            btMore.BackgroundImageLayout = ImageLayout.Stretch;
+            btMore.BackgroundImage = MoreButtonImage();
+            btMore.TabStop = false;
+            btMore.Visible = false;
+            btMore.Click += (s, e) => ShowMoreMenu();
+            toolTip.SetToolTip(btMore, "More: save, open, pages");
+            gpButtons.Controls.Add(btMore);
+
+            MoreMenu = new ContextMenuStrip();
+            Theme.Style(MoreMenu);
+        }
+
+        private static Bitmap MoreButtonImage()
+        {
+            Bitmap bmp = new Bitmap(64, 64, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (SolidBrush b = new SolidBrush(Theme.Text))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                for (int i = -1; i <= 1; i++)
+                    g.FillEllipse(b, 32 + i * 13 - 3.6f, 32 - 3.6f, 7.2f, 7.2f);
+            }
+            return bmp;
+        }
+
+        private void ShowMoreMenu()
+        {
+            if (ToolbarMoved)
+            {
+                ToolbarMoved = false;
+                return;
+            }
+            MoreMenu.Items.Clear();
+            if (Root.LoadSaveEnabled)
+            {
+                AddMoreItem("Save drawing", () => CmdSaveStrokes(false));
+                AddMoreItem("Save as…", () => CmdSaveStrokes(true));
+                AddMoreItem("Open last drawing", () => CmdLoadStrokes(false));
+                AddMoreItem("Open file…", () => CmdLoadStrokes(true));
+            }
+            if (Root.PagesEnabled)
+            {
+                if (MoreMenu.Items.Count > 0) MoreMenu.Items.Add(new ToolStripSeparator());
+                AddMoreItem("Previous page", () => CmdPagePrev());
+                AddMoreItem("Next page", () => CmdPageNext());
+            }
+            Point p = gpButtons.PointToScreen(new Point(btMore.Left, btMore.Top));
+            Size ms = MoreMenu.GetPreferredSize(Size.Empty);
+            Rectangle wa = Screen.FromPoint(p).WorkingArea;
+            // open towards the free side of the screen
+            int y = (p.Y - ms.Height - 6 >= wa.Top) ? p.Y - ms.Height - 6 : p.Y + btMore.Height + 6;
+            int x = Math.Min(p.X, wa.Right - ms.Width);
+            MoreMenu.Show(new Point(x, y));
+        }
+
+        private void AddMoreItem(string text, Action act)
+        {
+            ToolStripMenuItem it = new ToolStripMenuItem(text);
+            it.Click += (s, e) => { act(); Root.UponButtonsUpdate |= 0x2; };
+            MoreMenu.Items.Add(it);
+        }
 
         private string MemoHintClose;
         private string MemoHintDock;
@@ -721,7 +835,7 @@ namespace gInk
                 gpButtons.Width = (int)((dim1 * .5 + dim3) + (penSec + (Root.PensExtraSet ? (dim4 / 6) : 0) + (Root.ToolsEnabled ? (6 * dim4s) : 0) + (Root.EraserEnabled ? dim4 : 0) + (Root.PanEnabled ? 2 * dim4s : 0)
                                                                      + (Root.PointerEnabled ? dim4 : 0) + (Root.PenWidthEnabled ? dim4 : 0) + (Root.InkVisibleEnabled ? dim4 : 0) + (Root.ZoomEnabled > 0 ? dim4s : 0)
                                                                      + (Root.SnapEnabled ? dim4 : 0) + (Root.UndoEnabled ? dim4 : 0) + (Root.ClearEnabled ? dim4 : 0)
-                                                                     + (Root.PagesEnabled ? dim4s : 0) + (Root.LoadSaveEnabled ? dim4s : 0)
+                                                                     + (UseMoreMenu ? dim4 : ((Root.PagesEnabled ? dim4s : 0) + (Root.LoadSaveEnabled ? dim4s : 0)))
                                                                      + ((Root.VideoRecordMode != VideoRecordMode.NoVideo) ? dim4 : 0)
                                                                      + dim1));
             }
@@ -731,7 +845,7 @@ namespace gInk
                 gpButtons.Height = (int)((dim1 * .5 + dim3) + (penSec + (Root.PensExtraSet ? (dim4 / 6) : 0) + (Root.ToolsEnabled ? (6 * dim4s) : 0) + (Root.EraserEnabled ? dim4 : 0) + (Root.PanEnabled ? 2 * dim4s : 0)
                                                                       + (Root.PointerEnabled ? dim4 : 0) + (Root.PenWidthEnabled ? dim4 : 0) + (Root.InkVisibleEnabled ? dim4 : 0) + (Root.ZoomEnabled > 0 ? dim4s : 0)
                                                                       + (Root.SnapEnabled ? dim4 : 0) + (Root.UndoEnabled ? dim4 : 0) + (Root.ClearEnabled ? dim4 : 0)
-                                                                      + (Root.PagesEnabled ? dim4s : 0) + (Root.LoadSaveEnabled ? dim4s : 0)
+                                                                      + (UseMoreMenu ? dim4 : ((Root.PagesEnabled ? dim4s : 0) + (Root.LoadSaveEnabled ? dim4s : 0)))
                                                                       + ((Root.VideoRecordMode != VideoRecordMode.NoVideo) ? dim4 : 0)
                                                                       + dim1));
             }
@@ -1100,7 +1214,19 @@ namespace gInk
             else
                 btClear.Visible = false;
 
-            if (Root.PagesEnabled)
+            btMore.Visible = UseMoreMenu;
+            if (UseMoreMenu)
+            {
+                btPagePrev.Visible = false;
+                btPageNext.Visible = false;
+                btSave.Visible = false;
+                btLoad.Visible = false;
+                btMore.Height = dim1;
+                btMore.Width = dim1;
+                SetButtonPosition(prev, btMore, dim3);
+                prev = btMore;
+            }
+            else if (Root.PagesEnabled)
             {
                 btPagePrev.Height = dim1s;
                 btPagePrev.Width = dim1s;
@@ -1120,7 +1246,7 @@ namespace gInk
                 btPageNext.Visible = false;
             }
 
-            if (Root.LoadSaveEnabled)
+            if (Root.LoadSaveEnabled && !UseMoreMenu)
             {
                 btSave.Height = dim1s;
                 btSave.Width = dim1s;
@@ -1134,7 +1260,7 @@ namespace gInk
                 SetSmallButtonNext(btSave, btLoad, dim2s);
                 prev = btSave;
             }
-            else
+            else if (!UseMoreMenu)
             {
                 btSave.Visible = false;
                 btLoad.Visible = false;
@@ -1329,40 +1455,40 @@ namespace gInk
             LastTickTime = DateTime.Parse("1987-01-01");
             tiSlide.Enabled = true;
 
-            MemoHintDock = Root.Local.ButtonNameDock + " (" + Root.Hotkey_DockUndock.ToString() + ")";
+            MemoHintDock = Root.Local.ButtonNameDock + " (" + Root.Hotkeys[HotkeyId.DockUndock].ToString() + ")";
             this.toolTip.SetToolTip(this.btDock, MemoHintDock);
             this.toolTip.SetToolTip(this.btExtraPens, Root.Local.ExtraPensHint);
             this.toolTip.SetToolTip(this.btPenWidth, Root.Local.ButtonNamePenwidth);
-            this.toolTip.SetToolTip(this.btEraser, Root.Local.ButtonNameErasor + " (" + Root.Hotkey_Eraser.ToString() + ")");
-            this.toolTip.SetToolTip(this.btPan, Root.Local.ButtonNamePan + " (" + Root.Hotkey_Pan.ToString() + ")");
-            this.toolTip.SetToolTip(this.btScaleRot, Root.Local.ButtonNameScaleRotate + " (" + Root.Hotkey_ScaleRotate.ToString() + ")");
-            this.toolTip.SetToolTip(this.btPointer, Root.Local.ButtonNameMousePointer + " (" + Root.Hotkey_Global.ToString() + ")");
-            this.toolTip.SetToolTip(this.btInkVisible, Root.Local.ButtonNameInkVisible + " (" + Root.Hotkey_InkVisible.ToString() + ")");
-            this.toolTip.SetToolTip(this.btSnap, Root.Local.ButtonNameSnapshot + " (" + Root.Hotkey_Snap.ToString() + ")");
-            this.toolTip.SetToolTip(this.btUndo, Root.Local.ButtonNameUndo + " (" + Root.Hotkey_Undo.ToString() + ")");
-            this.toolTip.SetToolTip(this.btClear, Root.Local.ButtonNameClear + " (" + Root.Hotkey_Clear.ToString() + ")");
-            this.toolTip.SetToolTip(this.btVideo, Root.Local.ButtonNameVideo + " (" + Root.Hotkey_Video.ToString() + ")");
-            MemoHintClose = Root.Local.ButtonNameExit + " (" + Root.Hotkey_Close.ToString() + "/Alt+F4)";
+            this.toolTip.SetToolTip(this.btEraser, Root.Local.ButtonNameErasor + " (" + Root.Hotkeys[HotkeyId.Eraser].ToString() + ")");
+            this.toolTip.SetToolTip(this.btPan, Root.Local.ButtonNamePan + " (" + Root.Hotkeys[HotkeyId.Pan].ToString() + ")");
+            this.toolTip.SetToolTip(this.btScaleRot, Root.Local.ButtonNameScaleRotate + " (" + Root.Hotkeys[HotkeyId.ScaleRotate].ToString() + ")");
+            this.toolTip.SetToolTip(this.btPointer, Root.Local.ButtonNameMousePointer + " (" + Root.Hotkeys[HotkeyId.Global].ToString() + ")");
+            this.toolTip.SetToolTip(this.btInkVisible, Root.Local.ButtonNameInkVisible + " (" + Root.Hotkeys[HotkeyId.InkVisible].ToString() + ")");
+            this.toolTip.SetToolTip(this.btSnap, Root.Local.ButtonNameSnapshot + " (" + Root.Hotkeys[HotkeyId.Snap].ToString() + ")");
+            this.toolTip.SetToolTip(this.btUndo, Root.Local.ButtonNameUndo + " (" + Root.Hotkeys[HotkeyId.Undo].ToString() + ")");
+            this.toolTip.SetToolTip(this.btClear, Root.Local.ButtonNameClear + " (" + Root.Hotkeys[HotkeyId.Clear].ToString() + ")");
+            this.toolTip.SetToolTip(this.btVideo, Root.Local.ButtonNameVideo + " (" + Root.Hotkeys[HotkeyId.Video].ToString() + ")");
+            MemoHintClose = Root.Local.ButtonNameExit + " (" + Root.Hotkeys[HotkeyId.Close].ToString() + "/Alt+F4)";
             this.toolTip.SetToolTip(this.btStop, MemoHintClose);
-            this.toolTip.SetToolTip(this.btHand, Root.Local.ButtonNameHand + " (" + Root.Hotkey_Hand.ToString() + ")");
-            this.toolTip.SetToolTip(this.btLine, Root.Local.ButtonNameLine + " (" + Root.Hotkey_Line.ToString() + ")");
-            this.toolTip.SetToolTip(this.btRect, Root.Local.ButtonNameRect + " (" + Root.Hotkey_Rect.ToString() + ")");
-            this.toolTip.SetToolTip(this.btOval, Root.Local.ButtonNameOval + " (" + Root.Hotkey_Oval.ToString() + ")");
-            this.toolTip.SetToolTip(this.btArrow, Root.Local.ButtonNameArrow + " (" + Root.Hotkey_Arrow.ToString() + ")");
-            this.toolTip.SetToolTip(this.btNumb, Root.Local.ButtonNameNumb + " (" + Root.Hotkey_Numb.ToString() + ")");
-            this.toolTip.SetToolTip(this.btText, Root.Local.ButtonNameText + " (" + Root.Hotkey_Text.ToString() + ")");
-            this.toolTip.SetToolTip(this.btEdit, Root.Local.ButtonNameEdit + " (" + Root.Hotkey_Edit.ToString() + ")");
-            this.toolTip.SetToolTip(this.btMagn, Root.Local.ButtonNameMagn + " (" + Root.Hotkey_Magnet.ToString() + ")");
-            this.toolTip.SetToolTip(this.btZoom, Root.Local.ButtonNameZoom + " (" + Root.Hotkey_Zoom.ToString() + ")");
-            this.toolTip.SetToolTip(this.btClipArt, Root.Local.ButtonNameClipArt + " (" + Root.Hotkey_ClipArt.ToString() + ")");
-            this.toolTip.SetToolTip(this.btClip1, Root.Local.ButtonNameClipArt + "-1 (" + Root.Hotkey_ClipArt1.ToString() + ")");
-            this.toolTip.SetToolTip(this.btClip2, Root.Local.ButtonNameClipArt + "-2 (" + Root.Hotkey_ClipArt2.ToString() + ")");
-            this.toolTip.SetToolTip(this.btClip3, Root.Local.ButtonNameClipArt + "-3 (" + Root.Hotkey_ClipArt3.ToString() + ")");
+            this.toolTip.SetToolTip(this.btHand, Root.Local.ButtonNameHand + " (" + Root.Hotkeys[HotkeyId.Hand].ToString() + ")");
+            this.toolTip.SetToolTip(this.btLine, Root.Local.ButtonNameLine + " (" + Root.Hotkeys[HotkeyId.Line].ToString() + ")");
+            this.toolTip.SetToolTip(this.btRect, Root.Local.ButtonNameRect + " (" + Root.Hotkeys[HotkeyId.Rect].ToString() + ")");
+            this.toolTip.SetToolTip(this.btOval, Root.Local.ButtonNameOval + " (" + Root.Hotkeys[HotkeyId.Oval].ToString() + ")");
+            this.toolTip.SetToolTip(this.btArrow, Root.Local.ButtonNameArrow + " (" + Root.Hotkeys[HotkeyId.Arrow].ToString() + ")");
+            this.toolTip.SetToolTip(this.btNumb, Root.Local.ButtonNameNumb + " (" + Root.Hotkeys[HotkeyId.Numb].ToString() + ")");
+            this.toolTip.SetToolTip(this.btText, Root.Local.ButtonNameText + " (" + Root.Hotkeys[HotkeyId.Text].ToString() + ")");
+            this.toolTip.SetToolTip(this.btEdit, Root.Local.ButtonNameEdit + " (" + Root.Hotkeys[HotkeyId.Edit].ToString() + ")");
+            this.toolTip.SetToolTip(this.btMagn, Root.Local.ButtonNameMagn + " (" + Root.Hotkeys[HotkeyId.Magnet].ToString() + ")");
+            this.toolTip.SetToolTip(this.btZoom, Root.Local.ButtonNameZoom + " (" + Root.Hotkeys[HotkeyId.Zoom].ToString() + ")");
+            this.toolTip.SetToolTip(this.btClipArt, Root.Local.ButtonNameClipArt + " (" + Root.Hotkeys[HotkeyId.ClipArt].ToString() + ")");
+            this.toolTip.SetToolTip(this.btClip1, Root.Local.ButtonNameClipArt + "-1 (" + Root.Hotkeys[HotkeyId.ClipArt1].ToString() + ")");
+            this.toolTip.SetToolTip(this.btClip2, Root.Local.ButtonNameClipArt + "-2 (" + Root.Hotkeys[HotkeyId.ClipArt2].ToString() + ")");
+            this.toolTip.SetToolTip(this.btClip3, Root.Local.ButtonNameClipArt + "-3 (" + Root.Hotkeys[HotkeyId.ClipArt3].ToString() + ")");
             this.toolTip.SetToolTip(this.btPagePrev, String.Format(Root.Local.ButtonPageNextPrev, ""));
             this.toolTip.SetToolTip(this.btPageNext, String.Format(Root.Local.ButtonPageNextPrev, ""));
             this.toolTip.SetToolTip(this.btSave, String.Format(Root.Local.SaveStroke, ""));
             this.toolTip.SetToolTip(this.btLoad, String.Format(Root.Local.LoadStroke, ""));
-            this.toolTip.SetToolTip(this.btLasso, Root.Local.ButtonNameLasso + " (" + Root.Hotkey_Lasso.ToString() + ")");
+            this.toolTip.SetToolTip(this.btLasso, Root.Local.ButtonNameLasso + " (" + Root.Hotkeys[HotkeyId.Lasso].ToString() + ")");
 
             if (Root.ToolbarOrientation <= Orientation.Horizontal)
             {
@@ -1417,15 +1543,9 @@ namespace gInk
 
             SaveStrokeFile = "";
 
-            PatternLineSteps = -1;
-            LineForPatterns = null;
-            PatternLastPtIndex = -1;
-            PatternLastPtRemain = 0;
-            PatternPoints.Clear();
+            Pattern.Reset();
+            Pattern.Points.Clear();
             StoredPatternPoints.Clear();
-
-            PageIndex = 0;
-            PageMax = 0;
 
             Console.WriteLine("C=" + (DateTime.Now.Ticks / 1e7).ToString());
         }
@@ -1646,7 +1766,7 @@ namespace gInk
                         SavedTool = Root.ToolSelected;
                         SavedFilled = Root.FilledSelected;
 
-                        SelectPen(-2);
+                        SelectPen(PenMode.Pointer);
                         Root.Dock();
                     }
                     return;
@@ -1729,6 +1849,8 @@ namespace gInk
             }
         }
 
+        public bool AltIsDown { get { return AltKeyPressed(); } }
+
         private bool AltKeyPressed()
         {
             return ((short)(GetKeyState(VK_LMENU) | GetKeyState(VK_RMENU)) & 0x8000) == 0x8000;
@@ -1779,52 +1901,26 @@ namespace gInk
 
         private int getStrokeProperties(Stroke st)
         {
-            if (st.ExtendedProperties.Contains(Root.ISFILLEDBLACK_GUID))
-                return Filling.BlackFilled;
-            else if (st.ExtendedProperties.Contains(Root.ISFILLEDWHITE_GUID))
-                return Filling.WhiteFilled;
-            else if (st.ExtendedProperties.Contains(Root.ISFILLEDOUTSIDE_GUID))
-                return Filling.Outside;
-            else if (st.ExtendedProperties.Contains(Root.ISFILLEDCOLOR_GUID))
-                return Filling.PenColorFilled;
-            //NoFrame looks meaningless 
-            else
-                return Filling.Empty;
-            // No Fading;
+            return st.Info().Fill;     // NoFrame and fading are not reported
         }
 
         private void setStrokeProperties(ref Stroke st, int FilledSelected)
         {
-            try { st.ExtendedProperties.Remove(Root.ISSTROKE_GUID); } catch { }
-            try { st.ExtendedProperties.Remove(Root.ISFILLEDCOLOR_GUID); } catch { }
-            try { st.ExtendedProperties.Remove(Root.ISFILLEDOUTSIDE_GUID); } catch { }
-            try { st.ExtendedProperties.Remove(Root.ISFILLEDWHITE_GUID); } catch { }
-            try { st.ExtendedProperties.Remove(Root.ISFILLEDBLACK_GUID); } catch { }
-
-            if (FilledSelected != Filling.PenColorFilled && FilledSelected != Filling.Outside && st.DrawingAttributes.Width > 0)
-                st.ExtendedProperties.Add(Root.ISSTROKE_GUID, true);
-            if (FilledSelected == Filling.Empty)
-                ;
-            else if (FilledSelected == Filling.PenColorFilled)
-                st.ExtendedProperties.Add(Root.ISFILLEDCOLOR_GUID, true);
-            else if (FilledSelected == Filling.WhiteFilled)
-                st.ExtendedProperties.Add(Root.ISFILLEDWHITE_GUID, true);
-            else if (FilledSelected == Filling.BlackFilled)
-                st.ExtendedProperties.Add(Root.ISFILLEDBLACK_GUID, true);
-            else if (FilledSelected == Filling.Outside)
-                st.ExtendedProperties.Add(Root.ISFILLEDOUTSIDE_GUID, true);
+            StrokeInfo info = st.Info();
+            info.IsStroke = FilledSelected != Filling.PenColorFilled && FilledSelected != Filling.Outside && st.DrawingAttributes.Width > 0;
+            info.Fill = FilledSelected;
             try
             {
                 // if the penattributes is not fading there is no properties and it will turn into an exception
                 if (st.DrawingAttributes.ExtendedProperties.Contains(Root.FADING_PEN))
-                    st.ExtendedProperties.Add(Root.FADING_PEN, DateTime.Now.AddSeconds((float)(st.DrawingAttributes.ExtendedProperties[Root.FADING_PEN].Data)).Ticks);
+                    st.Info().FadeAtTicks = DateTime.Now.AddSeconds((float)(st.DrawingAttributes.ExtendedProperties[Root.FADING_PEN].Data)).Ticks;
             }
             catch { };
 
         }
 
         int NB_ELLIPSE_PTS = 36 * 3;
-        private Stroke AddEllipseStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, int FilledSelected)
+        internal Stroke AddEllipseStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, int FilledSelected)
         {
             Point[] pts = new Point[NB_ELLIPSE_PTS + 1];
             int dX = CursorX - CursorX0;
@@ -1843,12 +1939,12 @@ namespace gInk
             st.DrawingAttributes.FitToCurve = Root.FitToCurve;
             setStrokeProperties(ref st, FilledSelected);
             Root.FormCollection.IC.Ink.Strokes.Add(st);
-            if (st.ExtendedProperties.Contains(Root.FADING_PEN))
+            if (st.Info().IsFading)
                 FadingList.Add(st);
             return st;
         }
 
-        private Stroke AddRectStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, int FilledSelected)
+        internal Stroke AddRectStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, int FilledSelected)
         {
             Point[] pts = new Point[9];
             int i = 0;
@@ -1871,12 +1967,12 @@ namespace gInk
             st.DrawingAttributes.FitToCurve = false;
             setStrokeProperties(ref st, FilledSelected);
             Root.FormCollection.IC.Ink.Strokes.Add(st);
-            if (st.ExtendedProperties.Contains(Root.FADING_PEN))
+            if (st.Info().IsFading)
                 FadingList.Add(st);
             return st;
         }
 
-        private Stroke AddImageStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, string fn, int Filling = -10)
+        internal Stroke AddImageStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, string fn, int Filling = -10)
         {
             Point org_sz;
             try
@@ -1908,26 +2004,26 @@ namespace gInk
             {
                 ;
             }
-            st.ExtendedProperties.Add(Root.IMAGE_GUID, fn);
-            st.ExtendedProperties.Add(Root.IMAGE_X_GUID, (double)CursorX0);
-            st.ExtendedProperties.Add(Root.IMAGE_Y_GUID, (double)CursorY0);
-            st.ExtendedProperties.Add(Root.IMAGE_W_GUID, (double)(CursorX - CursorX0));
-            st.ExtendedProperties.Add(Root.IMAGE_H_GUID, (double)(CursorY - CursorY0));
-            st.ExtendedProperties.Add(Root.ROTATION_GUID, 0.0D);
-            if (st.ExtendedProperties.Contains(Root.FADING_PEN))
+            st.Info().ImageFile = fn;
+            st.Info().ImageX = (double)CursorX0;
+            st.Info().ImageY = (double)CursorY0;
+            st.Info().ImageW = (double)(CursorX - CursorX0);
+            st.Info().ImageH = (double)(CursorY - CursorY0);
+            st.Info().Rotation = 0.0D;
+            if (st.Info().IsFading)
                 FadingList.Add(st);
 
             if (ClipartsDlg.Animations.ContainsKey(fn))
             {
                 AnimationStructure ani = buildAni(fn);
                 Animations.Add(AniPoolIdx, ani);
-                st.ExtendedProperties.Add(Root.ANIMATIONFRAMEIMG_GUID, AniPoolIdx);
+                st.Info().AnimationFrame = AniPoolIdx;
                 AniPoolIdx++;
             }
             return st;
         }
 
-        private AnimationStructure buildAni(string fn)
+        internal AnimationStructure buildAni(string fn)
         {
             AnimationStructure ani = new AnimationStructure();
             if (!ClipartsDlg.Animations.ContainsKey(fn))
@@ -1957,7 +2053,7 @@ namespace gInk
             return ani;
         }
 
-        private Stroke AddLineStroke(int CursorX0, int CursorY0, int CursorX, int CursorY)
+        internal Stroke AddLineStroke(int CursorX0, int CursorY0, int CursorX, int CursorY)
         {
             Point[] pts = new Point[2];
             pts[0] = new Point(CursorX0, CursorY0);
@@ -1970,12 +2066,12 @@ namespace gInk
             st.DrawingAttributes.FitToCurve = false;
             setStrokeProperties(ref st, 0);
             Root.FormCollection.IC.Ink.Strokes.Add(st);
-            if (st.ExtendedProperties.Contains(Root.FADING_PEN))
+            if (st.Info().IsFading)
                 FadingList.Add(st);
             return st;
         }
 
-        private Stroke ExtendPolyLineStroke(Stroke st, int CursorX, int CursorY, int FilledSelected)
+        internal Stroke ExtendPolyLineStroke(Stroke st, int CursorX, int CursorY, int FilledSelected)
         {
             Point[] pts = st.GetPoints();
             Array.Resize<Point>(ref pts, pts.GetLength(0) + 1);
@@ -1992,7 +2088,7 @@ namespace gInk
             setStrokeProperties(ref st1, FilledSelected);
             Root.FormCollection.IC.Ink.DeleteStroke(st);
             Root.FormCollection.IC.Ink.Strokes.Add(st1);
-            if (st1.ExtendedProperties.Contains(Root.FADING_PEN))
+            if (st1.Info().IsFading)
                 FadingList.Add(st1);
             return st1;
         }
@@ -2050,7 +2146,7 @@ namespace gInk
             return bmpo;
         }
 
-        private Stroke AddArrowStroke(int CursorX0, int CursorY0, int CursorX, int CursorY)
+        internal Stroke AddArrowStroke(int CursorX0, int CursorY0, int CursorX, int CursorY)
         // arrow at starting point
         {
             Point[] pts = new Point[2];
@@ -2084,45 +2180,45 @@ namespace gInk
             st.DrawingAttributes.AntiAliased = true;
             st.DrawingAttributes.FitToCurve = false;
             setStrokeProperties(ref st, 0);
-            st.ExtendedProperties.Add(Root.ARROWSTART_GUID, i);
-            st.ExtendedProperties.Add(Root.ARROWSTART_X_GUID, CursorX0);
-            st.ExtendedProperties.Add(Root.ARROWSTART_Y_GUID, CursorY0);
-            st.ExtendedProperties.Add(Root.ARROWSTART_FN_GUID, Root.ArrowHead[Root.CurrentArrow]);
-            st.ExtendedProperties.Add(Root.ARROWEND_GUID, j);
-            st.ExtendedProperties.Add(Root.ARROWEND_X_GUID, CursorX);
-            st.ExtendedProperties.Add(Root.ARROWEND_Y_GUID, CursorY);
-            st.ExtendedProperties.Add(Root.ARROWEND_FN_GUID, Root.ArrowTail[Root.CurrentArrow]);
+            st.Info().ArrowStartIndex = i;
+            st.Info().ArrowStartX = CursorX0;
+            st.Info().ArrowStartY = CursorY0;
+            st.Info().ArrowStartFile = Root.ArrowHead[Root.CurrentArrow];
+            st.Info().ArrowEndIndex = j;
+            st.Info().ArrowEndX = CursorX;
+            st.Info().ArrowEndY = CursorY;
+            st.Info().ArrowEndFile = Root.ArrowTail[Root.CurrentArrow];
 
             Root.FormCollection.IC.Ink.Strokes.Add(st);
-            if (st.ExtendedProperties.Contains(Root.FADING_PEN))
+            if (st.Info().IsFading)
                 FadingList.Add(st);
             return st;
         }
 
-        private Stroke AddNumberTagStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, string txt)
+        internal Stroke AddNumberTagStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, string txt)
         // arrow at starting point
         {
             // for the filling, filled color is not used but this state is used to note that we edit the tag number
             Stroke st = AddEllipseStroke(CursorX0, CursorY0, (int)(CursorX0 + TagSize * 1.2), (int)(CursorY0 + TagSize * 1.2), Root.FilledSelected == Filling.PenColorFilled ? 0 : Root.FilledSelected);
-            st.ExtendedProperties.Add(Root.ISSTROKE_GUID, true);
+            st.Info().IsStroke = true;
             Point pt = new Point(CursorX0, CursorY0);
             IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref pt);
-            st.ExtendedProperties.Add(Root.ISTAG_GUID, true);
-            st.ExtendedProperties.Add(Root.TEXT_GUID, txt);
-            st.ExtendedProperties.Add(Root.TEXTX_GUID, (double)pt.X);
-            st.ExtendedProperties.Add(Root.TEXTY_GUID, (double)pt.Y);
+            st.Info().IsTag = true;
+            st.Info().Text = txt;
+            st.Info().TextX = (double)pt.X;
+            st.Info().TextY = (double)pt.Y;
             //st.ExtendedProperties.Add(Root.TEXTFORMAT_GUID, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
-            st.ExtendedProperties.Add(Root.TEXTHALIGN_GUID, StringAlignment.Center);
-            st.ExtendedProperties.Add(Root.TEXTVALIGN_GUID, StringAlignment.Center);
-            st.ExtendedProperties.Add(Root.TEXTFONT_GUID, TagFont);
-            st.ExtendedProperties.Add(Root.TEXTFONTSIZE_GUID, (double)TagSize);
-            st.ExtendedProperties.Add(Root.TEXTFONTSTYLE_GUID, (TagItalic ? FontStyle.Italic : FontStyle.Regular) | (TagBold ? FontStyle.Bold : FontStyle.Regular));
-            st.ExtendedProperties.Add(Root.ROTATION_GUID, 0.0);
+            st.Info().TextHAlign = StringAlignment.Center;
+            st.Info().TextVAlign = StringAlignment.Center;
+            st.Info().TextFont = TagFont;
+            st.Info().TextFontSize = (double)TagSize;
+            st.Info().TextFontStyle = (TagItalic ? FontStyle.Italic : FontStyle.Regular) | (TagBold ? FontStyle.Bold : FontStyle.Regular);
+            st.Info().Rotation = 0.0;
             return st;
         }
 
         double TextTheta = 0.0;
-        private Stroke AddTextStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, string txt, StringAlignment Align, int  fil_in = -1)
+        internal Stroke AddTextStroke(int CursorX0, int CursorY0, int CursorX, int CursorY, string txt, StringAlignment Align, int  fil_in = -1)
         // arrow at starting point
         {
             Point pt = new Point(CursorX0, CursorY0);
@@ -2134,15 +2230,15 @@ namespace gInk
             st.DrawingAttributes = Root.FormCollection.IC.DefaultDrawingAttributes.Clone();
             st.DrawingAttributes.Width = 100; // no width to hide the point;
             st.DrawingAttributes.FitToCurve = false;
-            st.ExtendedProperties.Add(Root.TEXT_GUID, txt);
-            st.ExtendedProperties.Add(Root.TEXTX_GUID, (double)pt.X);
-            st.ExtendedProperties.Add(Root.TEXTY_GUID, (double)pt.Y);
-            st.ExtendedProperties.Add(Root.TEXTHALIGN_GUID, Align);
-            st.ExtendedProperties.Add(Root.TEXTVALIGN_GUID, StringAlignment.Near);
-            st.ExtendedProperties.Add(Root.TEXTFONT_GUID, TextFont);
-            st.ExtendedProperties.Add(Root.TEXTFONTSIZE_GUID, (double)TextSize);
-            st.ExtendedProperties.Add(Root.TEXTFONTSTYLE_GUID, (TextItalic ? FontStyle.Italic : FontStyle.Regular) | (TextBold ? FontStyle.Bold : FontStyle.Regular));
-            st.ExtendedProperties.Add(Root.ROTATION_GUID, TextTheta);
+            st.Info().Text = txt;
+            st.Info().TextX = (double)pt.X;
+            st.Info().TextY = (double)pt.Y;
+            st.Info().TextHAlign = Align;
+            st.Info().TextVAlign = StringAlignment.Near;
+            st.Info().TextFont = TextFont;
+            st.Info().TextFontSize = (double)TextSize;
+            st.Info().TextFontStyle = (TextItalic ? FontStyle.Italic : FontStyle.Regular) | (TextBold ? FontStyle.Bold : FontStyle.Regular);
+            st.Info().Rotation = TextTheta;
             int fil;
             if (fil_in < 0)
                 fil_in = Root.TextBackground;
@@ -2159,17 +2255,17 @@ namespace gInk
                     break;
             };
             setStrokeProperties(ref st, fil);
-            try { st.ExtendedProperties.Remove(Root.ISSTROKE_GUID); } catch { }
+            st.Info().IsStroke = false;
             if ((fil_in % 2) == 1)
-                st.ExtendedProperties.Add(Root.ISSTROKE_GUID, true);
+                st.Info().IsStroke = true;
             Root.FormCollection.IC.Ink.Strokes.Add(st);
-            if (st.ExtendedProperties.Contains(Root.FADING_PEN))
+            if (st.Info().IsFading)
                 FadingList.Add(st);
             return st;
         }
 
         bool TextEdited = false;    // used to prevent random toolbar closing when using esc in a dialog box
-        private DialogResult ModifyTextInStroke(Stroke stk, string txt,bool  invisibleDlg = false)
+        internal DialogResult ModifyTextInStroke(Stroke stk, string txt,bool  invisibleDlg = false)
         {
             // required to access the dialog box
             AllowInteractions(true);
@@ -2223,14 +2319,14 @@ namespace gInk
             for (int i = IC.Ink.Strokes.Count - (butLast ? 2 : 1); i >= 0; i--)
             {
                 Stroke st = IC.Ink.Strokes[i];
-                if (st.ExtendedProperties.Contains(Root.ISDELETION_GUID))
+                if (st.Info().IsDeletion)
                     continue;
                 //Rectangle r = st.GetBoundingBox();
                 //float mag = Root.PixelToHiMetric(Root.MinMagneticRadius());
                 //if (Magnet && (pt.X < (r.Left - mag) || pt.X > (r.Left + mag) || pt.Y < (r.Top - mag) || pt.Y > (r.Bottom + mag)))
                 //    continue;
                 pos1 = st.NearestPoint(pt, out dst1);
-                if ((dst1 < dst) && (!Search4Text || (st.ExtendedProperties.Contains(Root.TEXT_GUID))))
+                if ((dst1 < dst) && (!Search4Text || (st.Info().HasText)))
                 {
                     dst = dst1;
                     minStroke = st;
@@ -2276,30 +2372,30 @@ namespace gInk
             if ((Magnetic || (ModifierKeys & Keys.Control) != Keys.None))
                 foreach (Stroke stk in IC.Ink.Strokes)
                 {
-                    if (stk.ExtendedProperties.Contains(Root.TEXTWIDTH_GUID))
+                    if (stk.Info().HasTextSize)
                     {
-                        int x0 = Root.HiMetricToPixel((int)(double)stk.ExtendedProperties[Root.TEXTX_GUID].Data);
-                        int y0 = Root.HiMetricToPixel((int)(double)stk.ExtendedProperties[Root.TEXTY_GUID].Data);
+                        int x0 = Root.HiMetricToPixel((int)stk.Info().TextX);
+                        int y0 = Root.HiMetricToPixel((int)stk.Info().TextY);
                         int x1, y1;
-                        if ((System.Drawing.StringAlignment)stk.ExtendedProperties[Root.TEXTHALIGN_GUID].Data == StringAlignment.Near)
+                        if (stk.Info().TextHAlign == StringAlignment.Near)
                         {
-                            x1 = (int)(x0 + (double)(stk.ExtendedProperties[Root.TEXTWIDTH_GUID].Data));
+                            x1 = (int)(x0 + stk.Info().TextWidth);
                         }
                         else
                         {
                             x1 = x0;
-                            x0 = (int)(x1 - (double)(stk.ExtendedProperties[Root.TEXTWIDTH_GUID].Data));
+                            x0 = (int)(x1 - stk.Info().TextWidth);
                         }
-                        if ((System.Drawing.StringAlignment)stk.ExtendedProperties[Root.TEXTVALIGN_GUID].Data == StringAlignment.Near)
+                        if (stk.Info().TextVAlign == StringAlignment.Near)
                         {
-                            y1 = (int)(y0 + (double)stk.ExtendedProperties[Root.TEXTHEIGHT_GUID].Data);
+                            y1 = (int)(y0 + stk.Info().TextHeight);
                         }
                         else
                         {
                             y1 = y0;
-                            y0 = (int)(y1 - (double)stk.ExtendedProperties[Root.TEXTHEIGHT_GUID].Data);
+                            y0 = (int)(y1 - stk.Info().TextHeight);
                         }
-                        //Console.WriteLine("{0},{1}   {2},{3}    {4},{5}       <= {6},{7}", x0, y0, cursorX, cursorY, x1, y1, (float)stk.ExtendedProperties[Root.TEXTWIDTH_GUID].Data, (float)stk.ExtendedProperties[Root.TEXTHEIGHT_GUID].Data);
+                        //Console.WriteLine("{0},{1}   {2},{3}    {4},{5}       <= {6},{7}", x0, y0, cursorX, cursorY, x1, y1, (float)stk.Info().TextWidth, (float)stk.Info().TextHeight);
                         if ((x0 - Root.MinMagneticRadius()) <= cursorX && cursorX <= (x1 + Root.MinMagneticRadius())
                             && (y0 - Root.MinMagneticRadius()) <= cursorY && cursorY <= (y1 + Root.MinMagneticRadius()))
                         {
@@ -2458,35 +2554,35 @@ namespace gInk
         {
             void ModifyProperties(Stroke s)
             {
-                if (s.ExtendedProperties.Contains(Root.IMAGE_GUID))
+                if (s.Info().HasImage)
                 {
                     Point p = s.GetPoint(0);
                     Double W, H, rot;
                     IC.Renderer.InkSpaceToPixel(Root.FormDisplay.gOneStrokeCanvus, ref p);
-                    s.ExtendedProperties.Add(Root.IMAGE_X_GUID, (double)p.X);
-                    s.ExtendedProperties.Add(Root.IMAGE_Y_GUID, (double)p.Y);
-                    W = (double)(s.ExtendedProperties[Root.IMAGE_W_GUID].Data) * k;
-                    H = (double)(s.ExtendedProperties[Root.IMAGE_H_GUID].Data) * k;
-                    s.ExtendedProperties.Add(Root.IMAGE_W_GUID, W);
-                    s.ExtendedProperties.Add(Root.IMAGE_H_GUID, H);
-                    rot = (double)s.ExtendedProperties[Root.ROTATION_GUID].Data + deg;
-                    s.ExtendedProperties.Add(Root.ROTATION_GUID, rot);
+                    s.Info().ImageX = (double)p.X;
+                    s.Info().ImageY = (double)p.Y;
+                    W = s.Info().ImageW * k;
+                    H = s.Info().ImageH * k;
+                    s.Info().ImageW = W;
+                    s.Info().ImageH = H;
+                    rot = s.Info().Rotation + deg;
+                    s.Info().Rotation = rot;
                     rot = rot * Math.PI / 180.0;
-                    if (s.ExtendedProperties.Contains(Root.LISTOFPOINTS_GUID))
+                    if (s.Info().HasPointList)
                     {
                         int i1 = 0;
                         double d1 = 0;
-                        double d2 = (double)(s.ExtendedProperties[Root.REPETITIONDISTANCE_GUID].Data) * k;
-                        s.ExtendedProperties.Add(Root.REPETITIONDISTANCE_GUID, d2);
+                        double d2 = s.Info().RepetitionDistance * k;
+                        s.Info().RepetitionDistance = d2;
                         ListPoint pts = getEquiPointsFromStroke(s, d2, ref i1, ref d1, -(int)(W * Math.Cos(rot) - H * Math.Sin(rot)) / 2, -(int)(W * Math.Sin(rot) + H * Math.Cos(rot)) / 2, true);
-                        StoredPatternPoints[(int)s.ExtendedProperties[Root.LISTOFPOINTS_GUID].Data].Clear();
-                        StoredPatternPoints[(int)s.ExtendedProperties[Root.LISTOFPOINTS_GUID].Data].AddRange(pts);
+                        StoredPatternPoints[s.Info().PointListIndex].Clear();
+                        StoredPatternPoints[s.Info().PointListIndex].AddRange(pts);
                     }
                 }
-                if (s.ExtendedProperties.Contains(Root.TEXTFONT_GUID))
+                if (s.Info().HasTextFont)
                 {
                     Point p = s.GetPoint(0);
-                    if (s.ExtendedProperties.Contains(Root.ISTAG_GUID))
+                    if (s.Info().IsTag)
                     {
                         int minX = p.X, maxX=p.X, minY = p.Y, maxY=p.Y;
                         foreach(Point pt in s.GetPoints())
@@ -2500,25 +2596,25 @@ namespace gInk
                         p.Y = (int)(minY + .5 * (maxY - minY));
                     }
                     //IC.Renderer.InkSpaceToPixel(Root.FormDisplay.gOneStrokeCanvus, ref p);
-                    s.ExtendedProperties.Add(Root.TEXTX_GUID, (double)p.X);
-                    s.ExtendedProperties.Add(Root.TEXTY_GUID, (double)p.Y);
-                    s.ExtendedProperties.Add(Root.TEXTFONTSIZE_GUID, ((double)(s.ExtendedProperties[Root.TEXTFONTSIZE_GUID].Data) * k));
-                    if(s.ExtendedProperties.Contains(Root.TEXTWIDTH_GUID))
+                    s.Info().TextX = (double)p.X;
+                    s.Info().TextY = (double)p.Y;
+                    s.Info().TextFontSize = (s.Info().TextFontSize * k);
+                    if(s.Info().HasTextSize)
                     {
-                        s.ExtendedProperties.Add(Root.TEXTWIDTH_GUID, ((double)(s.ExtendedProperties[Root.TEXTWIDTH_GUID].Data) * k));
-                        s.ExtendedProperties.Add(Root.TEXTHEIGHT_GUID, ((double)(s.ExtendedProperties[Root.TEXTHEIGHT_GUID].Data) * k));
+                        s.Info().TextWidth = (s.Info().TextWidth * k);
+                        s.Info().TextHeight = (s.Info().TextHeight * k);
                     }
-                    s.ExtendedProperties.Add(Root.ROTATION_GUID, (double)s.ExtendedProperties[Root.ROTATION_GUID].Data + deg);
+                    s.Info().Rotation = s.Info().Rotation + deg;
                 }
-                if (s.ExtendedProperties.Contains(Root.ARROWSTART_GUID))
+                if (s.Info().HasArrowStart)
                 {
-                    //Point p = new Point((int)s.ExtendedProperties[Root.ARROWSTART_X_GUID].Data,(int)s.ExtendedProperties[Root.ARROWSTART_Y_GUID].Data);
+                    //Point p = new Point(s.Info().ArrowStartX,s.Info().ArrowStartY);
                     Double theta;
                     Point p = s.GetPoint(0);
                     Point p1 = s.GetPoint(1);
                     theta = Math.Atan2(p1.Y - p.Y, p1.X - p.X);
-                    int i = (int)s.ExtendedProperties[Root.ARROWSTART_GUID].Data;
-                    string fn = (string)s.ExtendedProperties[Root.ARROWSTART_FN_GUID].Data;
+                    int i = s.Info().ArrowStartIndex;
+                    string fn = s.Info().ArrowStartFile;
                     int l;
                     StoredArrowImages[i].Dispose();
                     double kk = Math.Max(1, s.DrawingAttributes.Width * 0.037795280352161);// code copied from Root.HiMetricToPixel in order to not have rounding;
@@ -2527,18 +2623,18 @@ namespace gInk
                     IC.Renderer.InkSpaceToPixel(Root.FormDisplay.gOneStrokeCanvus, ref p);
 
                     p.Offset((int)Math.Round(-kk * l * Math.Cos(theta)), (int)Math.Round(-kk * l * Math.Sin(theta)));
-                    s.ExtendedProperties.Add(Root.ARROWSTART_X_GUID, (int)p.X);
-                    s.ExtendedProperties.Add(Root.ARROWSTART_Y_GUID, (int)p.Y);
+                    s.Info().ArrowStartX = (int)p.X;
+                    s.Info().ArrowStartY = (int)p.Y;
                 }
-                if (s.ExtendedProperties.Contains(Root.ARROWEND_GUID))
+                if (s.Info().HasArrowEnd)
                 {
-                    //Point p = new Point((int)s.ExtendedProperties[Root.ARROWEND_X_GUID].Data,(int)s.ExtendedProperties[Root.ARROWEND_Y_GUID].Data);
+                    //Point p = new Point(s.Info().ArrowEndX,s.Info().ArrowEndY);
                     Double theta;
                     Point p = s.GetPoint(1);
                     Point p1 = s.GetPoint(0);
                     theta = Math.Atan2(p1.Y - p.Y, p1.X - p.X);
-                    int i = (int)s.ExtendedProperties[Root.ARROWEND_GUID].Data;
-                    string fn = (string)s.ExtendedProperties[Root.ARROWEND_FN_GUID].Data;
+                    int i = s.Info().ArrowEndIndex;
+                    string fn = s.Info().ArrowEndFile;
                     int l;
                     StoredArrowImages[i].Dispose();
                     double kk = Math.Max(1, s.DrawingAttributes.Width * 0.037795280352161);// code copied from Root.HiMetricToPixel in order to not have rounding;
@@ -2546,8 +2642,8 @@ namespace gInk
                     kk = kk / 18.0f;
                     IC.Renderer.InkSpaceToPixel(Root.FormDisplay.gOneStrokeCanvus, ref p);
                     p.Offset((int)Math.Round(-kk * l * Math.Cos(theta)), (int)Math.Round(-kk * l * Math.Sin(theta)));
-                    s.ExtendedProperties.Add(Root.ARROWEND_X_GUID, (int)p.X);
-                    s.ExtendedProperties.Add(Root.ARROWEND_Y_GUID, (int)p.Y);
+                    s.Info().ArrowEndX = (int)p.X;
+                    s.Info().ArrowEndY = (int)p.Y;
                 }
             }
             if (k == 0)
@@ -2606,10 +2702,10 @@ namespace gInk
             //Console.WriteLine(string.Format("IC_Stroke X0={0} X0=X{1} / Type{2} / Hit{3}", Root.CursorX0, (Root.CursorX0== Root.CursorX)&&(Root.CursorY0 == Root.CursorY), e.Cursor.Tablet.DeviceKind.ToString(),HitTouch));
             movedStroke = null; // reset the moving object
             Root.FingerInAction = false;        // this is done a little before MouseUp ; but it looks like the one from MouseUp is not always done...
-            try { if (e.Stroke.ExtendedProperties.Contains(Root.ISSTROKE_GUID)) e.Stroke.ExtendedProperties.Remove(Root.ISSTROKE_GUID); } catch { } // the ISSTROKE set for drawin
+            try { if (e.Stroke.Info().IsStroke) e.Stroke.Info().IsStroke = false; } catch { } // the ISSTROKE set for drawin
             // redundant ????
             /*try {
-                e.Stroke.ExtendedProperties.Add(Root.FADING_PEN, DateTime.Now.AddSeconds((float)(e.Stroke.DrawingAttributes.ExtendedProperties[Root.FADING_PEN].Data)).Ticks);
+                e.Stroke.Info().FadeAtTicks = DateTime.Now.AddSeconds((float)(e.Stroke.DrawingAttributes.ExtendedProperties[Root.FADING_PEN].Data)).Ticks;
             } catch { };
             */
             if (ZoomCapturing)
@@ -2648,7 +2744,7 @@ namespace gInk
                         Screen scr = Screen.FromPoint(MousePosition);
                         st = AddImageStroke(scr.Bounds.Left, scr.Bounds.Top, scr.Bounds.Right, scr.Bounds.Bottom, Path.GetTempPath().Replace("\\", "/") + "_ZoomClip", Filling.NoFrame);
                     }
-                    try { st.ExtendedProperties.Remove(Root.FADING_PEN); } catch { };  // if the pen was fading we need to remove that 
+                    st.Info().Clear(Root.FADING_PEN);;  // if the pen was fading we need to remove that 
                     //if (Root.CanvasCursor == 1)
                     SetPenTipCursor();
                 }
@@ -2669,52 +2765,11 @@ namespace gInk
                             st.SetPoint(0, e.Stroke.GetPoint(1));
                 } catch { }
                 setStrokeProperties(ref st, Root.FilledSelected);
-                if (st.ExtendedProperties.Contains(Root.FADING_PEN))
+                if (st.Info().IsFading)
                     FadingList.Add(st);
             }
-            else if (Root.ToolSelected == Tools.PatternLine && PatternLineSteps == 2) //Draw the stroke and is ready for a new one ; the remaing is below
-            {
-                if (PatternPoints.Count == 0)
-                {
-                    IC.Ink.DeleteStroke(e.Stroke); // the stroke that was just inserted has to be replaced.                    
-                }
-                else
-                {
-                    try { e.Stroke.ExtendedProperties.Remove(Root.ISHIDDEN_GUID); } catch { }
-                    e.Stroke.DrawingAttributes.Transparency = 255;
-                    e.Stroke.ExtendedProperties.Add(Root.ISSTROKE_GUID, true);                  // Declared as stroke but with empy : that way after edition you make le line visible
-                    e.Stroke.ExtendedProperties.Add(Root.IMAGE_GUID, Root.ImageStamp.ImageStamp);
-                    e.Stroke.ExtendedProperties.Add(Root.IMAGE_X_GUID, (double)Root.CursorX0); // just to ensure no bug
-                    e.Stroke.ExtendedProperties.Add(Root.IMAGE_Y_GUID, (double)Root.CursorY0);
-                    e.Stroke.ExtendedProperties.Add(Root.IMAGE_W_GUID, (double)Root.ImageStamp.X);
-                    e.Stroke.ExtendedProperties.Add(Root.IMAGE_H_GUID, (double)Root.ImageStamp.Y);
-                    double angle;
-                    if (Path.GetFileName(Root.ImageStamp.ImageStamp).StartsWith("~"))
-                    {
-                        angle = 180.0 / Math.PI * Math.Atan2(PatternPoints[1].Y - PatternPoints[0].Y, PatternPoints[1].X - PatternPoints[0].X);
-                        if (angle == 0) angle = 1;
-                        e.Stroke.ExtendedProperties.Add(Root.IMAGE_ON_LINE_GUID, true);
-                    }
-                    else
-                        angle = 0;
-                    e.Stroke.ExtendedProperties.Add(Root.ROTATION_GUID, angle);
-                    if (e.Stroke.ExtendedProperties.Contains(Root.FADING_PEN))
-                        FadingList.Add(e.Stroke);
-                    e.Stroke.ExtendedProperties.Add(Root.REPETITIONDISTANCE_GUID, PatternDist);
-                    StoredPatternPoints.Add(new ListPoint(PatternPoints));
-                    e.Stroke.ExtendedProperties.Add(Root.LISTOFPOINTS_GUID, StoredPatternPoints.Count - 1);
-                    if (ClipartsDlg.Animations.ContainsKey(Root.ImageStamp.ImageStamp))
-                    {
-                        AnimationStructure ani = buildAni(Root.ImageStamp.ImageStamp);
-                        Animations.Add(AniPoolIdx, ani);
-                        e.Stroke.ExtendedProperties.Add(Root.ANIMATIONFRAMEIMG_GUID, AniPoolIdx);
-                        AniPoolIdx++;
-                    }
-                    Root.ImageStamp.Store = false;
-                }
-                LineForPatterns = null;
-                PatternPoints.Clear();
-            }
+            else if (Root.ToolSelected == Tools.PatternLine && Pattern.Step == PatternLineTool.GetStroke) // the stroke the images follow: ready for a new one
+                Pattern.Finish(this, Root, e.Stroke);
             else
             {
                 //#if (Root.CursorX0 == Int32.MinValue) // process when clicking touchscreen with just a short press;
@@ -2738,125 +2793,25 @@ namespace gInk
                 IC.Ink.DeleteStroke(e.Stroke); // the stroke that was just inserted has to be replaced.
 
                 //#if ((Root.ToolSelected == Tools.Line) && (Root.CursorX0 != Int32.MinValue))
-                if ((Root.ToolSelected == Tools.Line) && (!HitTouch))
-                {
-                    Console.WriteLine("Line");
-                    AddLineStroke(Root.CursorX0, Root.CursorY0, Root.CursorX, Root.CursorY);
-                }
-                //#else if ((Root.ToolSelected == Tools.Rect) && (Root.CursorX0 != Int32.MinValue))
-                else if ((Root.ToolSelected == Tools.Rect) && (!HitTouch))
-                {
-                    Console.WriteLine("Rect");
-                    if ((CurrentMouseButton == MouseButtons.Right) || ((int)CurrentMouseButton == 2))
-                        AddRectStroke(2 * Root.CursorX0 - Root.CursorX, 2 * Root.CursorY0 - Root.CursorY, Root.CursorX, Root.CursorY, Root.FilledSelected);
-                    else
-                        AddRectStroke(Root.CursorX0, Root.CursorY0, Root.CursorX, Root.CursorY, Root.FilledSelected);
-                }
-                else if (Root.ToolSelected == Tools.ClipArt || (Root.ToolSelected == Tools.PatternLine && PatternLineSteps == 0))
-                {
-                    Console.WriteLine("ClipArt");
-                    //int idx = ClipartsDlg.Images.Images.IndexOfKey(Root.ImageStamp.ImageStamp);
-                    // we get directly data 
-                    int w = Root.ImageStamp.X > 0 ? Root.ImageStamp.X : ClipartsDlg.ImgSizes[ClipartsDlg.ImageListViewer.LargeImageList.Images.IndexOfKey(Root.ImageStamp.ImageStamp)].X;
-                    int h = Root.ImageStamp.Y > 0 ? Root.ImageStamp.Y : ClipartsDlg.ImgSizes[ClipartsDlg.ImageListViewer.LargeImageList.Images.IndexOfKey(Root.ImageStamp.ImageStamp)].Y;
-                    //#if ((Root.CursorX0 == Int32.MinValue) || ((Root.CursorX0 == Root.CursorX) && (Root.CursorY0 == Root.CursorY)))
-                    if (HitTouch || ((Root.CursorX0 == Root.CursorX) && (Root.CursorY0 == Root.CursorY)) || ((Root.CursorX0 == Int32.MinValue)))
-                    {
-                        Root.CursorX0 = Root.CursorX - ((CurrentMouseButton == MouseButtons.Right) || ((int)CurrentMouseButton == 2) ? (w / 2) : 0);
-                        Root.CursorY0 = Root.CursorY - ((CurrentMouseButton == MouseButtons.Right) || ((int)CurrentMouseButton == 2) ? (h / 2) : 0);
-                        Root.CursorX = Root.CursorX0 + w;
-                        Root.CursorY = Root.CursorY0 + h;
-                    }
-                    else
-                    {
-                        if (Math.Abs((double)(Root.CursorX - Root.CursorX0) / (Root.CursorY - Root.CursorY0)) < Root.StampScaleRatio)
-                        {
-                            //Console.WriteLine("ratio 2 = " + ((double)(Root.CursorX - Root.CursorX0) / (Root.CursorY - Root.CursorY0)).ToString());
-                            Root.CursorX = (int)(Root.CursorX0 + (double)(Root.CursorY - Root.CursorY0) / h * w);
-                        }
-                        else if (Math.Abs((double)(Root.CursorY - Root.CursorY0) / (Root.CursorX - Root.CursorX0)) < Root.StampScaleRatio)
-                        {
-                            //Console.WriteLine("ratio 1 = " + ((double)(Root.CursorY - Root.CursorY0) / (Root.CursorX - Root.CursorX0)).ToString());
-                            Root.CursorY = (int)(Root.CursorY0 + (double)(Root.CursorX - Root.CursorX0) / w * h);
-                        }
-                        if ((CurrentMouseButton == MouseButtons.Right) || ((int)CurrentMouseButton == 2))
-                        {
-                            Root.CursorX0 -= (Root.CursorX - Root.CursorX0) / 2;
-                            Root.CursorY0 -= (Root.CursorY - Root.CursorY0) / 2;
-                        }
-                    }
-                    if (Root.ToolSelected == Tools.ClipArt)
-                        AddImageStroke(Root.CursorX0, Root.CursorY0, Root.CursorX, Root.CursorY, Root.ImageStamp.ImageStamp);
-                    else if (Root.ToolSelected == Tools.PatternLine)
-                    {
-                        Root.ImageStamp.X = Math.Abs(Root.CursorX - Root.CursorX0);
-                        Root.ImageStamp.Y = Math.Abs(Root.CursorY - Root.CursorY0);
-                        if (Root.ImageStamp.Store)
-                        {
-                            Root.ImageStamp.Wstored = Root.ImageStamp.X;
-                            Root.ImageStamp.Hstored = Root.ImageStamp.Y;
-                        }
-                        PatternLineSteps = 1; // nextStep 
-                        PatternImage?.Dispose();
-                        PatternImage = new Bitmap(Root.ImageStamp.ImageStamp);
-                        RotatingOnLine = Path.GetFileName(Root.ImageStamp.ImageStamp).StartsWith("~");
-                        PatternPoints.Clear();
-                    }
-                }
-                else if (Root.ToolSelected == Tools.PatternLine && PatternLineSteps == 1) // Measure distance
-                {
-                    Point p = new Point() { X = Root.CursorX0 - Root.CursorX, Y = Root.CursorY0 - Root.CursorY };
-                    IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref p);
-                    PatternDist = Math.Sqrt(p.X * p.X + p.Y * p.Y);
-                    p.X = Root.ImageStamp.X;
-                    p.Y = Root.ImageStamp.Y;
-                    IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref p);
-                    PatternDist = Math.Max(PatternDist, 0.5 * Math.Min(p.X, p.Y));
-                    if (Root.ImageStamp.Store)
-                        Root.ImageStamp.Distance = PatternDist;
-                    PatternLineSteps = 2;
-                    try
-                    {
-                        IC.Cursor = cursorred;
-                    }
-                    catch
-                    {
-                        IC.Cursor = getCursFromDiskOrRes(Root.cursorredFileName, System.Windows.Forms.Cursors.NoMove2D);
-                    }
-
-                }
-                else if ((Root.ToolSelected == Tools.Oval) && !HitTouch)
-                {
-                    Console.WriteLine("Oval");
-                    if ((CurrentMouseButton == MouseButtons.Right) || ((int)CurrentMouseButton == 2))
-                        AddEllipseStroke(Root.CursorX0, Root.CursorY0, Root.CursorX, Root.CursorY, Root.FilledSelected);
-                    else
-                        AddEllipseStroke((Root.CursorX0 + Root.CursorX) / 2, (Root.CursorY0 + Root.CursorY) / 2, Root.CursorX, Root.CursorY, Root.FilledSelected);
-                }
-                //#else if (((Root.ToolSelected == Tools.StartArrow) || (Root.ToolSelected == Tools.EndArrow)) && (Root.CursorX0 != Int32.MinValue))
-                else if (((Root.ToolSelected == Tools.StartArrow) || (Root.ToolSelected == Tools.EndArrow)) && !HitTouch)
-                {
-                    Console.WriteLine("Arrow");
-                    if (((CurrentMouseButton == MouseButtons.Right) || ((int)CurrentMouseButton == 2)) ^ (Root.ToolSelected == Tools.StartArrow))
-                        AddArrowStroke(Root.CursorX, Root.CursorY, Root.CursorX0, Root.CursorY0);
-                    else
-                        AddArrowStroke(Root.CursorX0, Root.CursorY0, Root.CursorX, Root.CursorY);
-                }
+                ShapeTool shape = ShapeTool.For(Root.ToolSelected);
+                if (shape != null && !HitTouch)   // line, rectangle, oval, arrows
+                    shape.Commit(this, Root.ToolSelected, Root.CursorX0, Root.CursorY0, Root.CursorX, Root.CursorY,
+                                 ShapeTool.IsAlternateButton(CurrentMouseButton), Root.FilledSelected);
+                else if (Root.ToolSelected == Tools.ClipArt || (Root.ToolSelected == Tools.PatternLine && Pattern.Step == PatternLineTool.GetSize))
+                    ClipArtTool.Commit(this, Root, HitTouch, ShapeTool.IsAlternateButton(CurrentMouseButton));
+                else if (Root.ToolSelected == Tools.PatternLine && Pattern.Step == PatternLineTool.GetDistance)
+                    Pattern.TakeDistance(this, Root);
                 else if (Root.ToolSelected == Tools.NumberTag)
-                {
-                    Stroke st = AddNumberTagStroke(Root.CursorX, Root.CursorY, Root.CursorX, Root.CursorY, 
-                                            String.Format(Root.TagFormatting, Root.TagNumbering, (Char)(65 + (Root.TagNumbering-1) % 26), (Char)(97 + (Root.TagNumbering - 1) % 26)));
-                    Root.TagNumbering++;
-                }
+                    TextTool.PlaceNumberTag(this, Root, Root.CursorX, Root.CursorY);
                 else if (Root.ToolSelected == Tools.Edit) // Edit
                 {
                     float pos;
                     Stroke minStroke;
                     if (NearestStroke(new Point(Root.CursorX, Root.CursorY), true, out minStroke, out pos, false, false) <= 1 + Root.PixelToHiMetric(Root.MinMagneticRadius() / (Root.MagneticRadius >= 0 ^ ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ? 1 : 10)))
                     {
-                        if (minStroke.ExtendedProperties.Contains(Root.TEXT_GUID))
+                        if (minStroke.Info().HasText)
                         {
-                            ModifyTextInStroke(minStroke, (string)(minStroke.ExtendedProperties[Root.TEXT_GUID].Data), Root.TextDlgHiddenOpacity <= 1.0 && Root.TextDlgHiddenModify);
+                            ModifyTextInStroke(minStroke, minStroke.Info().Text, Root.TextDlgHiddenOpacity <= 1.0 && Root.TextDlgHiddenModify);
                             SelectTool(Tools.Hand, Filling.Empty); // Good Idea ????
                             ComputeTextBoxSize(ref minStroke);
 
@@ -2871,7 +2826,7 @@ namespace gInk
                                 minStroke.DrawingAttributes = da;
                                 setStrokeProperties(ref minStroke, fil);
                             }
-                            if (minStroke.ExtendedProperties.Contains(Root.ARROWSTART_GUID))
+                            if (minStroke.Info().HasArrowStart)
                             {
                                 ArrowSelDlg dlg = new ArrowSelDlg(Root);
                                 dlg.Initialize(minStroke);
@@ -2881,43 +2836,12 @@ namespace gInk
                         }
                     }
                 }
-                else if ((Root.ToolSelected == Tools.txtLeftAligned) || (Root.ToolSelected == Tools.txtRightAligned))  // new text
-                {
-                    Stroke st = AddTextStroke(Root.CursorX, Root.CursorY, Root.CursorX, Root.CursorY, Root.Local.ShortTxt(Root.Local.ButtonNameText),
-                                              (Root.ToolSelected == Tools.txtLeftAligned) ? StringAlignment.Near : StringAlignment.Far);
-                    Root.FormDisplay.DrawStrokes();
-                    Root.FormDisplay.UpdateFormDisplay(true);
-                    if (ModifyTextInStroke(st, (string)(st.ExtendedProperties[Root.TEXT_GUID].Data),Root.TextDlgHiddenOpacity<=1.0) == DialogResult.Cancel)
-                        IC.Ink.DeleteStroke(st);
-                    else
-                    {
-                        ComputeTextBoxSize(ref st);
-                    }
-                }
+                else if (TextTool.Handles(Root.ToolSelected))  // new text
+                    TextTool.PlaceText(this, Root, Root.CursorX, Root.CursorY, Root.ToolSelected);
                 else if ((Root.ToolSelected == Tools.Move) || (Root.ToolSelected == Tools.Copy))// Move : do Nothing
                     movedStroke = null;
-                //#else if ((Root.ToolSelected == Tools.Poly) && ((Root.CursorX0 != Int32.MinValue) || (Math.Abs(Root.CursorY - PolyLineLastY) + Math.Abs(Root.CursorX - PolyLineLastX) < Root.MinMagneticRadius())))
-                else if ((Root.ToolSelected == Tools.Poly) && (!HitTouch || (Math.Abs(Root.CursorY - PolyLineLastY) + Math.Abs(Root.CursorX - PolyLineLastX) < Root.MinMagneticRadius())))
-                {
-                    Console.WriteLine("Poly");
-                    if (PolyLineLastX == Int32.MinValue)
-                    {
-                        PolyLineInProgress = AddLineStroke(Root.CursorX0, Root.CursorY0, Root.CursorX, Root.CursorY);
-                        PolyLineLastX = Root.CursorX; PolyLineLastY = Root.CursorY;
-                    }
-                    else
-                    {
-                        if (Math.Abs(Root.CursorY - PolyLineLastY) + Math.Abs(Root.CursorX - PolyLineLastX) < Root.MinMagneticRadius())
-                        {
-                            PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue; PolyLineInProgress = null;
-                        }
-                        else
-                        {
-                            PolyLineLastX = Root.CursorX; PolyLineLastY = Root.CursorY;
-                            PolyLineInProgress = ExtendPolyLineStroke(PolyLineInProgress, Root.CursorX, Root.CursorY, Root.FilledSelected);
-                        }
-                    }
-                }
+                else if (Root.ToolSelected == Tools.Poly && Poly.Accepts(HitTouch, Root.CursorX, Root.CursorY, Root.MinMagneticRadius()))
+                    Poly.Click(this, Root.CursorX0, Root.CursorY0, Root.CursorX, Root.CursorY, Root.FilledSelected, Root.MinMagneticRadius());
             }
             if (!Root.LassoMode && !Root.FormCollection.ZoomCapturing)
                 SaveUndoStrokes();
@@ -2947,7 +2871,7 @@ namespace gInk
                     {
                         st = string.Format(MeasureNumberFormat, "{0:N}", f);
                         AllowInteractions(true);
-                        st = Root.InputBox(Root.Local.ReScalePrompt + " (" + Root.Measure2Unit + ")", "ppInk", st);
+                        st = Root.InputBox(Root.Local.ReScalePrompt + " (" + Root.Measure2Unit + ")", Theme.AppName, st);
                         AllowInteractions(false);
                         if (st == "")
                             break;
@@ -3015,17 +2939,17 @@ namespace gInk
         public void ComputeTextBoxSize(ref Stroke st)
         {
             System.Drawing.StringFormat stf = new System.Drawing.StringFormat(System.Drawing.StringFormatFlags.NoClip);
-            stf.Alignment = (System.Drawing.StringAlignment)(st.ExtendedProperties[Root.TEXTHALIGN_GUID].Data);
-            stf.LineAlignment = (System.Drawing.StringAlignment)(st.ExtendedProperties[Root.TEXTVALIGN_GUID].Data);
+            stf.Alignment = st.Info().TextHAlign;
+            stf.LineAlignment = st.Info().TextVAlign;
             SizeF layoutSize = new SizeF(2000.0F, 2000.0F);
-            layoutSize = Root.FormDisplay.gOneStrokeCanvus.MeasureString((string)(st.ExtendedProperties[Root.TEXT_GUID].Data),
-                            new Font((string)st.ExtendedProperties[Root.TEXTFONT_GUID].Data, (float)(double)st.ExtendedProperties[Root.TEXTFONTSIZE_GUID].Data,
-                            (System.Drawing.FontStyle)(int)st.ExtendedProperties[Root.TEXTFONTSTYLE_GUID].Data), layoutSize, stf);
-            st.ExtendedProperties.Add(Root.TEXTWIDTH_GUID, (double)layoutSize.Width);
-            st.ExtendedProperties.Add(Root.TEXTHEIGHT_GUID, (double)layoutSize.Height);
-            if (!st.ExtendedProperties.Contains(Root.ISTAG_GUID))
+            layoutSize = Root.FormDisplay.gOneStrokeCanvus.MeasureString(st.Info().Text,
+                            new Font(st.Info().TextFont, (float)st.Info().TextFontSize,
+                            (System.Drawing.FontStyle)(int)st.Info().TextFontStyle), layoutSize, stf);
+            st.Info().TextWidth = (double)layoutSize.Width;
+            st.Info().TextHeight = (double)layoutSize.Height;
+            if (!st.Info().IsTag)
             {
-                Point pt = new Point((int)(double)(st.ExtendedProperties[Root.TEXTX_GUID].Data), (int)(double)(st.ExtendedProperties[Root.TEXTY_GUID].Data));
+                Point pt = new Point((int)st.Info().TextX, (int)st.Info().TextY);
                 //IC.Renderer.PixelToInkSpace(IC.Handle, ref pt);
                 Point pt2 = new Point((int)layoutSize.Width, (int)layoutSize.Height);
                 IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref pt2);
@@ -3039,34 +2963,19 @@ namespace gInk
                                                new Point((int)(pt.X-pt2.X),(int)(pt.Y+pt2.Y/2)),new Point((int)(pt.X-pt2.X),(int)(pt.Y+pt2.Y)),
                                                new Point((int)(pt.X-pt2.X/2),(int)(pt.Y+pt2.Y)),new Point((int)(pt.X-0),(int)(pt.Y+pt2.Y)),
                                                new Point((int)(pt.X-0),(int)(pt.Y+pt2.Y/2)),pt });
-                if (st.ExtendedProperties.Contains(Root.ROTATION_GUID))
+                if (st.Info().HasRotation)
                 {
-                    double d = (double)st.ExtendedProperties[Root.ROTATION_GUID].Data;
-                    st.ExtendedProperties.Add(Root.ROTATION_GUID, 0.0);
+                    double d = st.Info().Rotation;
+                    st.Info().Rotation = 0.0;
                     ScaleRotate(null, st, pt.X, pt.Y, 1.0, d);
                 }
             }
         }
 
+        /// <summary>Records the present strokes as an undo step.</summary>
         private void SaveUndoStrokes()
         {
-            Root.RedoDepth = 0;
-            if (Root.UndoDepth < Root.UndoStrokes.GetLength(0) - 1)
-                Root.UndoDepth++;
-
-            Root.UndoP++;
-            if (Root.UndoP >= Root.UndoStrokes.GetLength(0))
-                Root.UndoP = 0;
-
-            if (Root.UndoStrokes[Root.UndoP] == null)
-                Root.UndoStrokes[Root.UndoP] = new Ink();
-            Root.UndoStrokes[Root.UndoP].DeleteStrokes();
-            if (IC.Ink.Strokes.Count > 0)
-            {
-                Rectangle r = IC.Ink.Strokes.GetBoundingBox();
-                if (r.Width > 0)
-                    Root.UndoStrokes[Root.UndoP].AddStrokesAtRectangle(IC.Ink.Strokes, r);
-            }
+            Document.Checkpoint();
         }
         Stroke movedStroke = null;
 
@@ -3081,19 +2990,19 @@ namespace gInk
             }
             if (ZoomCapturing)
             {
-                e.Stroke.ExtendedProperties.Add(Root.ISHIDDEN_GUID, true); // we set the ISTROKE_GUID in order to draw the inprogress as a line
+                e.Stroke.Info().IsHidden = true; // we set the ISTROKE_GUID in order to draw the inprogress as a line
                 e.Stroke.DrawingAttributes.Color = Color.Purple;
                 e.Stroke.DrawingAttributes.Transparency = 0;
                 e.Stroke.DrawingAttributes.Width = Root.PixelToHiMetric(1);
             }
             else if (Root.ToolSelected == Tools.Hand)
-                e.Stroke.ExtendedProperties.Add(Root.ISSTROKE_GUID, true); // we set the ISTROKE_GUID in order to draw the inprogress as a line
+                e.Stroke.Info().IsStroke = true; // we set the ISTROKE_GUID in order to draw the inprogress as a line
             else
-                e.Stroke.ExtendedProperties.Add(Root.ISHIDDEN_GUID, true); // Others should be hidden.
+                e.Stroke.Info().IsHidden = true; // Others should be hidden.
 
             if (Root.LassoMode)
             {
-                e.Stroke.ExtendedProperties.Add(Root.ISLASSO_GUID, true);
+                e.Stroke.Info().IsLasso = true;
                 //ModifyStrokesSelection(AppendToSelection, ref InprogressSelection, StrokesSelection);
                 //Console.WriteLine("StrokesSel " + StrokesSelection.Count.ToString());
             }
@@ -3134,26 +3043,22 @@ namespace gInk
 
             if (Root.EraserMode) // we are deleting the nearest object for clicking...
             {
-                e.Stroke.ExtendedProperties.Add(Root.ISDELETION_GUID, true);
+                e.Stroke.Info().IsDeletion = true;
                 float pos;
                 Stroke minStroke;
                 if (NearestStroke(new Point(Root.CursorX, Root.CursorY), true, out minStroke, out pos, false, false) < 1 + Root.PixelToHiMetric(Root.MinMagneticRadius() / (Root.MagneticRadius >= 0 ^ ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ? 1 : 10)))
                 {
                     try
                     {
-                        if (minStroke.ExtendedProperties.Contains(Root.ANIMATIONFRAMEIMG_GUID))
-                            Animations.Remove((int)minStroke.ExtendedProperties[Root.ANIMATIONFRAMEIMG_GUID].Data);
+                        if (minStroke.Info().HasAnimationFrame)
+                            Animations.Remove(minStroke.Info().AnimationFrame);
                     }
                     catch { };
                     IC.Ink.DeleteStroke(minStroke);
                 }
             }
-            else if (Root.ToolSelected == Tools.PatternLine && PatternLineSteps == 2) // we are now drawing the final "stroke"
-            {
-                LineForPatterns = e.Stroke;
-                PatternLastPtIndex = 0;
-                PatternLastPtRemain = 0;
-            }
+            else if (Root.ToolSelected == Tools.PatternLine && Pattern.Step == PatternLineTool.GetStroke) // now drawing the stroke the images follow
+                Pattern.StartLine(e.Stroke);
 
             switch (Root.ToolSelected)
             {
@@ -3215,10 +3120,10 @@ namespace gInk
             LasteXY.X = e.X;
             LasteXY.Y = e.Y;
             IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref LasteXY);
-            if ((Root.ToolSelected == Tools.Poly) && (PolyLineLastX != Int32.MinValue))
+            if (Root.ToolSelected == Tools.Poly && Poly.Started)
             {
-                Root.CursorX0 = PolyLineLastX;
-                Root.CursorY0 = PolyLineLastY;
+                Root.CursorX0 = Poly.LastX;
+                Root.CursorY0 = Poly.LastY;
             }
             else
             {
@@ -3538,7 +3443,7 @@ namespace gInk
                             break;
                         case Tools.Poly:
                             str = string.Format(MeasureNumberFormat, Root.Local.FormatLength,
-                                                ConvertMeasureLength(StrokeLength(PolyLineInProgress)) + Math.Sqrt(dx * dx + dy * dy), Root.Measure2Unit);
+                                                ConvertMeasureLength(StrokeLength(Poly.InProgress)) + Math.Sqrt(dx * dx + dy * dy), Root.Measure2Unit);
                             break;
                     }
 
@@ -3712,21 +3617,21 @@ namespace gInk
             if (moveStroke)
                 movedStroke.Move(DeltaX, DeltaY);
 
-            if (movedStroke.ExtendedProperties.Contains(Root.TEXT_GUID))
+            if (movedStroke.Info().HasText)
             {
-                movedStroke.ExtendedProperties.Add(Root.TEXTX_GUID, ((double)movedStroke.ExtendedProperties[Root.TEXTX_GUID].Data) + DeltaX);
-                movedStroke.ExtendedProperties.Add(Root.TEXTY_GUID, ((double)movedStroke.ExtendedProperties[Root.TEXTY_GUID].Data) + DeltaY);
+                movedStroke.Info().TextX = (movedStroke.Info().TextX) + DeltaX;
+                movedStroke.Info().TextY = (movedStroke.Info().TextY) + DeltaY;
             }
-            if (movedStroke.ExtendedProperties.Contains(Root.IMAGE_X_GUID))
+            if (movedStroke.Info().HasImageX)
             {
                 Point pt = new Point(movedStroke.GetPoint(0).X, movedStroke.GetPoint(0).Y);
                 IC.Renderer.InkSpaceToPixel(Root.FormDisplay.gOneStrokeCanvus, ref pt);
-                movedStroke.ExtendedProperties.Add(Root.IMAGE_X_GUID, (double)pt.X);
-                movedStroke.ExtendedProperties.Add(Root.IMAGE_Y_GUID, (double)pt.Y);
+                movedStroke.Info().ImageX = (double)pt.X;
+                movedStroke.Info().ImageY = (double)pt.Y;
             }
-            if (movedStroke.ExtendedProperties.Contains(Root.LISTOFPOINTS_GUID))
+            if (movedStroke.Info().HasPointList)
             {
-                int ii = (int)movedStroke.ExtendedProperties[Root.LISTOFPOINTS_GUID].Data;
+                int ii = movedStroke.Info().PointListIndex;
                 //StoredPatternPoints[ii].ForEach(pt => pt.Offset(DeltaX, DeltaY));
                 ListPoint lst = StoredPatternPoints[ii];
                 for (int i = 0; i < lst.Count; i++)
@@ -3735,15 +3640,15 @@ namespace gInk
                     lst[i] = pt;
                 }
             }
-            if (movedStroke.ExtendedProperties.Contains(Root.ARROWSTART_X_GUID))
+            if (movedStroke.Info().HasArrowStartX)
             {
-                movedStroke.ExtendedProperties.Add(Root.ARROWSTART_X_GUID, (int)movedStroke.ExtendedProperties[Root.ARROWSTART_X_GUID].Data + m.X);
-                movedStroke.ExtendedProperties.Add(Root.ARROWSTART_Y_GUID, (int)movedStroke.ExtendedProperties[Root.ARROWSTART_Y_GUID].Data + m.Y);
+                movedStroke.Info().ArrowStartX = movedStroke.Info().ArrowStartX + m.X;
+                movedStroke.Info().ArrowStartY = movedStroke.Info().ArrowStartY + m.Y;
             }
-            if (movedStroke.ExtendedProperties.Contains(Root.ARROWEND_X_GUID))
+            if (movedStroke.Info().HasArrowEndX)
             {
-                movedStroke.ExtendedProperties.Add(Root.ARROWEND_X_GUID, (int)movedStroke.ExtendedProperties[Root.ARROWEND_X_GUID].Data + m.X);
-                movedStroke.ExtendedProperties.Add(Root.ARROWEND_Y_GUID, (int)movedStroke.ExtendedProperties[Root.ARROWEND_Y_GUID].Data + m.Y);
+                movedStroke.Info().ArrowEndX = movedStroke.Info().ArrowEndX + m.X;
+                movedStroke.Info().ArrowEndY = movedStroke.Info().ArrowEndY + m.Y;
             }
         }
 
@@ -3945,209 +3850,52 @@ namespace gInk
             while (exc && exceptiontick < 3);
         }
 
-        private readonly int[] applicableTool = { Tools.Hand, Tools.Line, Tools.Poly, Tools.Rect, Tools.Oval, Tools.NumberTag };
+        /// <summary>
+        /// Selects a drawing tool. <paramref name="filled"/> = -1 lets ToolState.Resolve apply the re-press rules
+        /// (cycle filling, Line/Poly, text alignment, next arrow). Applies the selection's side effects (cursor,
+        /// selection handling, dialogs), then commits it to Root.ToolState; the icons follow via RefreshToolIcons.
+        /// </summary>
         public void SelectTool(int tool, int filled = -1)
-        // Hand (0),Line(1),Rect(2),Oval(3),StartArrow(4),EndArrow(5),NumberTag(6),Edit(7),txtLeftAligned(8),txtRightAligned(9),Move(10),Copy(11),polyline/polygone(21)
-        // filled : empty(0),PenColorFilled(1),WhiteFilled(2),BlackFilled(3)
-        // filled is applicable to Hand,Rect,Oval
         {
-            btHand.BackgroundImage = getImgFromDiskOrRes("tool_hand", ImageExts);
-            btLine.BackgroundImage = getImgFromDiskOrRes("tool_line", ImageExts);
-            btRect.BackgroundImage = getImgFromDiskOrRes("tool_rect", ImageExts);
-            btOval.BackgroundImage = getImgFromDiskOrRes("tool_oval", ImageExts);
-            if (tool != Tools.StartArrow && tool != Tools.EndArrow)
-            {
-                btArrow.BackgroundImage.Dispose();
-                btArrow.BackgroundImage = BuildArrowBtn(Root.ArrowHead[Root.CurrentArrow], Root.ArrowTail[Root.CurrentArrow], Color.Black);
-            }
-            btNumb.BackgroundImage = getImgFromDiskOrRes("tool_numb", ImageExts);
-            btText.BackgroundImage = getImgFromDiskOrRes("tool_txtL", ImageExts);
-            btEdit.BackgroundImage = getImgFromDiskOrRes("tool_edit", ImageExts);
-            btClipArt.BackgroundImage = getImgFromDiskOrRes("tool_clipart", ImageExts);
+            // clip-art "S" (stamp along a line) markers consume the clip slot chosen by the last button press
             btClipArt.Text = (tool == Tools.PatternLine && (btClipSel != btClip1.Tag) && (btClipSel != btClip2.Tag) && (btClipSel != btClip3.Tag)) ? "S" : "";
-
-            btScaleRot.BackgroundImage = getImgFromDiskOrRes("scale", ImageExts);
-
             btClip1.FlatAppearance.BorderSize = btClipSel == btClip1.Tag ? 3 : 0;
             btClip1.Text = (tool == Tools.PatternLine && (btClipSel == btClip1.Tag)) ? "S" : "";
             btClip2.FlatAppearance.BorderSize = btClipSel == btClip2.Tag ? 3 : 0;
             btClip2.Text = (tool == Tools.PatternLine && (btClipSel == btClip2.Tag)) ? "S" : "";
             btClip3.FlatAppearance.BorderSize = btClipSel == btClip3.Tag ? 3 : 0;
             btClip3.Text = (tool == Tools.PatternLine && (btClipSel == btClip3.Tag)) ? "S" : "";
-
             btClipSel = null;
 
             if (AltKeyPressed() && Root.AltAsOneCommand >= 1)
-            {
-                //if (SavedTool <= Tools.Invalid || tool != Root.ToolSelected )
-                if (SavedTool <= Tools.Invalid)
-                {
-                    SavedTool = Root.ToolSelected;
-                    SavedFilled = Root.FilledSelected;
-                    if ((tool == Tools.Move || tool == Tools.Copy) && SavedPen < 0)
-                        SavedPen = LastPenSelected;
-                }
-            }
+                Root.ToolState.SaveForTemporary(tool, LastPenSelected);
 
-            if (filled >= Filling.Empty)
-                Root.FilledSelected = filled;
-            else if ((Array.IndexOf(applicableTool, tool) >= 0) && (tool == Root.ToolSelected))
-                Root.FilledSelected = (Root.FilledSelected + 1) % Filling.Modulo;
-            else
-                Root.FilledSelected = Filling.Empty;
+            ToolSelection sel = ToolState.Resolve(Root.ToolSelected, Root.FilledSelected, tool, filled);
+            Root.FilledSelected = sel.Filling;
             Root.UponButtonsUpdate |= 0x2;
             EnterEraserMode(false);
 
-            if (tool != Tools.Move && tool != Tools.Copy && tool != Tools.Scale && tool != Tools.Rotate && tool != Tools.Edit && tool != Tools.Invalid)  // for  all std tools we clear selection
+            if (!ToolState.IsSelectionTool(tool))  // drawing tools clear the selection
             {
                 InprogressSelection = null;
                 StrokesSelection.Clear();
                 Root.UponAllDrawingUpdate = true;
             }
+            if (sel.ResetPolyLine)
+            Poly.Reset();
+            if (sel.AdvanceArrow && ++Root.CurrentArrow >= Root.ArrowHead.Count)
+                Root.CurrentArrow = 0;
 
-            if (tool == Tools.Invalid)
+            tool = sel.Tool;
+            if (tool == Tools.NumberTag)
             {
-                Root.ToolSelected = Tools.Hand; // to prevent drawing
-                //return;
-            }
-            //else 
-            if (tool == Tools.Hand)
-            {
-                if (Root.FilledSelected == Filling.Empty)
-                    btHand.BackgroundImage = getImgFromDiskOrRes("tool_hand_act", ImageExts);
-                else if (Root.FilledSelected == Filling.PenColorFilled)
-                    btHand.BackgroundImage = getImgFromDiskOrRes("tool_hand_filledC", ImageExts);
-                else if (Root.FilledSelected == Filling.WhiteFilled)
-                    btHand.BackgroundImage = getImgFromDiskOrRes("tool_hand_filledW", ImageExts);
-                else if (Root.FilledSelected == Filling.BlackFilled)
-                    btHand.BackgroundImage = getImgFromDiskOrRes("tool_hand_filledB", ImageExts);
-                else if (Root.FilledSelected == Filling.Outside)
-                    btHand.BackgroundImage = getImgFromDiskOrRes("tool_hand_out", ImageExts);
-                if (gpSubTools.Visible && subTools_title.Contains("Hand"))
-                    changeActiveTool(Root.FilledSelected, false, 1);
-            }
-            else if ((tool == Tools.Line) || (tool == Tools.Poly))
-            { if (filled >= Filling.Empty)
-                {
-                    Root.FilledSelected = filled;
-                }
-                else if (Root.ToolSelected == Tools.Line)
-                {
-                    tool = Tools.Poly;
-                    Root.FilledSelected = Filling.Empty;
-                    PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue;
-                    if (gpSubTools.Visible && subTools_title.Contains("Line"))
-                        changeActiveTool(1, false, 1);
-                }
-                else if ((Root.ToolSelected == Tools.Poly && (Root.FilledSelected == Filling.Empty || Root.FilledSelected > Filling.BlackFilled)) || (Root.ToolSelected != Tools.Poly))
-                {
-                    tool = Tools.Line;
-                    Root.FilledSelected = Filling.Empty;
-                    if (gpSubTools.Visible && subTools_title.Contains("Line"))
-                        changeActiveTool(0, false, 1);
-                }
-                else // Root.ToolSelected == Tools.Poly && Root.FilledSelected != 4
-                {
-                    tool = Tools.Poly;
-                    PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue;
-                    if (gpSubTools.Visible && subTools_title.Contains("Line"))
-                        changeActiveTool(Root.FilledSelected + 1, false, 1);
-                }
-                if (tool == Tools.Line)
-                    btLine.BackgroundImage = getImgFromDiskOrRes("tool_line_act", ImageExts);
-                else if (Root.FilledSelected == Filling.Empty)
-                    btLine.BackgroundImage = getImgFromDiskOrRes("tool_mlines", ImageExts);
-                else if (Root.FilledSelected == Filling.PenColorFilled)
-                    btLine.BackgroundImage = getImgFromDiskOrRes("tool_mlines_filledC", ImageExts);
-                else if (Root.FilledSelected == Filling.Outside)
-                    btLine.BackgroundImage = getImgFromDiskOrRes("tool_mlines_out", ImageExts);
-                else if (Root.FilledSelected == Filling.WhiteFilled)
-                    btLine.BackgroundImage = getImgFromDiskOrRes("tool_mlines_filledW", ImageExts);
-                else if (Root.FilledSelected == Filling.BlackFilled)
-                    btLine.BackgroundImage = getImgFromDiskOrRes("tool_mlines_filledB", ImageExts);
-
-            }
-            else if (tool == Tools.Rect)
-            {
-                if (Root.FilledSelected == Filling.Empty)
-                    btRect.BackgroundImage = getImgFromDiskOrRes("tool_rect_act", ImageExts);
-                else if (Root.FilledSelected == Filling.PenColorFilled)
-                    btRect.BackgroundImage = getImgFromDiskOrRes("tool_rect_filledC", ImageExts);
-                else if (Root.FilledSelected == Filling.WhiteFilled)
-                    btRect.BackgroundImage = getImgFromDiskOrRes("tool_rect_filledW", ImageExts);
-                else if (Root.FilledSelected == Filling.BlackFilled)
-                    btRect.BackgroundImage = getImgFromDiskOrRes("tool_rect_filledB", ImageExts);
-                else if (Root.FilledSelected == Filling.Outside)
-                    btRect.BackgroundImage = getImgFromDiskOrRes("tool_rect_out", ImageExts);
-                if (gpSubTools.Visible && subTools_title.Contains("Rect"))
-                    changeActiveTool(Root.FilledSelected, false, 1);
-            }
-            else if (tool == Tools.ClipArt)
-            {
-                btClipArt.BackgroundImage = getImgFromDiskOrRes("tool_clipart_act", ImageExts);
-            }
-            else if (tool == Tools.Oval)
-            {
-                if (Root.FilledSelected == Filling.Empty)
-                    btOval.BackgroundImage = getImgFromDiskOrRes("tool_oval_act", ImageExts);
-                else if (Root.FilledSelected == Filling.PenColorFilled)
-                    btOval.BackgroundImage = getImgFromDiskOrRes("tool_oval_filledC", ImageExts);
-                else if (Root.FilledSelected == Filling.WhiteFilled)
-                    btOval.BackgroundImage = getImgFromDiskOrRes("tool_oval_filledW", ImageExts);
-                else if (Root.FilledSelected == Filling.BlackFilled)
-                    btOval.BackgroundImage = getImgFromDiskOrRes("tool_oval_filledB", ImageExts);
-                else if (Root.FilledSelected == Filling.Outside)
-                    btOval.BackgroundImage = getImgFromDiskOrRes("tool_oval_out", ImageExts);
-                if (gpSubTools.Visible && subTools_title.Contains("Oval"))
-                    changeActiveTool(Root.FilledSelected, false, 1);
-            }
-            else if (tool == Tools.StartArrow || tool == Tools.EndArrow) // also include tool=5
-            {
-                if (Root.ToolSelected == Tools.StartArrow || Root.ToolSelected == Tools.EndArrow)
-                    if (++Root.CurrentArrow >= Root.ArrowHead.Count)
-                        Root.CurrentArrow = 0;
-                btArrow.BackgroundImage.Dispose();
-                btArrow.BackgroundImage = BuildArrowBtn(Root.ArrowHead[Root.CurrentArrow], Root.ArrowTail[Root.CurrentArrow], Color.Orange);
-                if (gpSubTools.Visible && subTools_title.Contains("Arrow"))
-                    changeActiveTool(0, false, 1);
-            }
-            else if (tool == Tools.NumberTag)
-            {
-                if (Root.FilledSelected == Filling.Outside)
-                    Root.FilledSelected = Filling.WhiteFilled;
-                if (Root.FilledSelected == Filling.Empty)
-                    btNumb.BackgroundImage = getImgFromDiskOrRes("tool_numb_act", ImageExts);
-                else if (Root.FilledSelected == Filling.PenColorFilled)
-                { // we use the state FilledColor to do the modification of the tag number
-                    //Console.WriteLine("avt setTag");
-                    SetTagNumber();
-                    //Console.WriteLine("ap setTag");
-                    btNumb.BackgroundImage = getImgFromDiskOrRes("tool_numb_act", ImageExts);
-                }
-                else if (Root.FilledSelected == Filling.WhiteFilled)
-                    btNumb.BackgroundImage = getImgFromDiskOrRes("tool_numb_fillW", ImageExts);
-                else if (Root.FilledSelected == Filling.BlackFilled)
-                    btNumb.BackgroundImage = getImgFromDiskOrRes("tool_numb_fillB", ImageExts);
-                try
-                {
-                    IC.Cursor = cursorred;
-                }
-                catch
-                {
-                    IC.Cursor = getCursFromDiskOrRes(Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
-                }
+                if (Root.FilledSelected == Filling.PenColorFilled)
+                    SetTagNumber();    // the "pen colour" state of the numbering tool edits the next number
+                SetCanvasCursor(cursorred, Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
             }
             else if (tool == Tools.Edit)
             {
-                btEdit.BackgroundImage = getImgFromDiskOrRes("tool_edit_act");
-                try
-                {
-                    IC.Cursor = cursorred;
-                }
-                catch
-                {
-                    IC.Cursor = getCursFromDiskOrRes(Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
-                }
+                SetCanvasCursor(cursorred, Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
                 ModifyStrokesSelection(true, ref InprogressSelection, StrokesSelection);
                 if (StrokesSelection?.Count > 0)
                 {
@@ -4178,132 +3926,99 @@ namespace gInk
                     Root.UponAllDrawingUpdate = true;
                 }
             }
-            else if ((tool == Tools.txtLeftAligned) || (tool == Tools.txtRightAligned))
+            else if (ToolState.IsText(tool))
+                SetCanvasCursor(cursorred, Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
+            else if (tool == Tools.Move || tool == Tools.Copy)
             {
-                if ((tool == Tools.txtRightAligned) || (Root.ToolSelected == Tools.txtLeftAligned))
-                {
-                    btText.BackgroundImage = getImgFromDiskOrRes("tool_txtR_act", ImageExts);
-                    tool = Tools.txtRightAligned;
-                    if (gpSubTools.Visible && subTools_title.Contains("Text"))
-                        changeActiveTool(1, false, 1);
-                }
-                else
-                {
-                    btText.BackgroundImage = getImgFromDiskOrRes("tool_txtL_act", ImageExts);
-                    tool = Tools.txtLeftAligned;
-                    if (gpSubTools.Visible && subTools_title.Contains("Text"))
-                        changeActiveTool(0, false, 1);
-                }
-                try
-                {
-                    IC.Cursor = cursorred;
-                }
-                catch
-                {
-                    IC.Cursor = getCursFromDiskOrRes(Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
-                }
-            }
-            else if (tool == Tools.Move)
-            {
-                //SelectPen(LastPenSelected);
                 ModifyStrokesSelection(AppendToSelection, ref InprogressSelection, StrokesSelection);
-                btPan.BackgroundImage = getImgFromDiskOrRes("pan1_act", ImageExts);
-                try
-                {
-                    IC.Cursor = cursorred;
-                }
-                catch
-                {
-                    IC.Cursor = getCursFromDiskOrRes(Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
-                }
+                SetCanvasCursor(cursorred, Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
             }
-            else if (tool == Tools.Copy)
-            {
-                //SelectPen(LastPenSelected);
-                ModifyStrokesSelection(AppendToSelection, ref InprogressSelection, StrokesSelection);
-                btPan.BackgroundImage = getImgFromDiskOrRes("pan_copy", ImageExts);
-                try
-                {
-                    IC.Cursor = cursorred;
-                }
-                catch
-                {
-                    IC.Cursor = getCursFromDiskOrRes(Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
-                }
-            }
-            else if (tool == Tools.Scale)
+            else if (tool == Tools.Scale || tool == Tools.Rotate)
             {
                 TransformXc = int.MinValue;
                 TransformYc = int.MinValue;
-
                 ModifyStrokesSelection(AppendToSelection, ref InprogressSelection, StrokesSelection);
-                btScaleRot.BackgroundImage = getImgFromDiskOrRes("scale_act", ImageExts);
-                try
-                {
-                    IC.Cursor = cursortarget;
-                }
-                catch
-                {
-                    IC.Cursor = getCursFromDiskOrRes(Root.cursortargetFileName, System.Windows.Forms.Cursors.NoMoveHoriz);
-                }
-            }
-            else if (tool == Tools.Rotate)
-            {
-                TransformXc = int.MinValue;
-                TransformYc = int.MinValue;
-
-                ModifyStrokesSelection(AppendToSelection, ref InprogressSelection, StrokesSelection);
-                btScaleRot.BackgroundImage = getImgFromDiskOrRes("rotate_act", ImageExts);
-                try
-                {
-                    IC.Cursor = cursortarget;
-                }
-                catch
-                {
-                    IC.Cursor = getCursFromDiskOrRes(Root.cursortargetFileName, System.Windows.Forms.Cursors.NoMove2D);
-                }
+                SetCanvasCursor(cursortarget, Root.cursortargetFileName,
+                    tool == Tools.Scale ? System.Windows.Forms.Cursors.NoMoveHoriz : System.Windows.Forms.Cursors.NoMove2D);
             }
             else if (tool == Tools.PatternLine)
             {
                 StrokesSelection.Clear();
-
                 TransformXc = int.MinValue;
                 TransformYc = int.MinValue;
 
-                if (Root.ImageStamp.Wstored > 0)
-                {
-                    Root.ImageStamp.X = Root.ImageStamp.Wstored;
-                    Root.ImageStamp.Y = Root.ImageStamp.Hstored;
-                    if (Root.ImageStamp.Distance > 0)
-                    {
-                        PatternDist = Root.ImageStamp.Distance;
-                        PatternLineSteps = 2;
-                    }
-                    else
-                        PatternLineSteps = 1;
-                }
+                Pattern.Begin(Root.ImageStamp);
+                if (Pattern.Step < PatternLineTool.GetStroke)
+                    SetCanvasCursor(cursortarget, Root.cursortargetFileName, System.Windows.Forms.Cursors.NoMoveHoriz);
                 else
-                    PatternLineSteps = 0;
-
-                PatternPoints.Clear();
-                LineForPatterns = null;
-                PatternLastPtIndex = -1;
-                PatternLastPtRemain = 0;
-                PatternImage?.Dispose();
-                PatternImage = new Bitmap(Root.ImageStamp.ImageStamp);
-
-                // no button image to be modified already done earlier in SelectTool
-                try
-                {
-                    IC.Cursor = PatternLineSteps < 2 ? cursortarget : cursorred;
-                }
-                catch
-                {
-                    IC.Cursor = getCursFromDiskOrRes(PatternLineSteps < 2 ? Root.cursortargetFileName : Root.cursorredFileName, System.Windows.Forms.Cursors.NoMoveHoriz);
-                }
+                    SetCanvasCursor(cursorred, Root.cursorredFileName, System.Windows.Forms.Cursors.NoMoveHoriz);
             }
+
             Root.UponButtonsUpdate |= 0x2;
-            Root.ToolSelected = tool;
+            Root.ToolState.Commit(tool);
+            RefreshToolIcons();
+        }
+
+        internal void SetCanvasCursor(System.Windows.Forms.Cursor preferred, string fallbackFile, System.Windows.Forms.Cursor fallback)
+        {
+            try
+            {
+                IC.Cursor = preferred;
+            }
+            catch
+            {
+                IC.Cursor = getCursFromDiskOrRes(fallbackFile, fallback);
+            }
+        }
+
+        /// <summary>Redraws the tool buttons (and the open sub-toolbar) from Root.ToolState.</summary>
+        public void RefreshToolIcons()
+        {
+            int tool = Root.ToolSelected;
+            int fill = Root.FilledSelected;
+            string[] fillSuffix = { "_act", "_filledC", "_out", "_filledW", "_filledB" };   // indexed by Filling
+            Func<string, string> filledIcon = basename => basename + (fill >= 0 && fill < fillSuffix.Length ? fillSuffix[fill] : "");
+
+            btHand.BackgroundImage = getImgFromDiskOrRes(tool == Tools.Hand ? filledIcon("tool_hand") : "tool_hand", ImageExts);
+            btRect.BackgroundImage = getImgFromDiskOrRes(tool == Tools.Rect ? filledIcon("tool_rect") : "tool_rect", ImageExts);
+            btOval.BackgroundImage = getImgFromDiskOrRes(tool == Tools.Oval ? filledIcon("tool_oval") : "tool_oval", ImageExts);
+
+            string line = "tool_line";
+            if (tool == Tools.Line)
+                line = "tool_line_act";
+            else if (tool == Tools.Poly)
+                line = fill == Filling.Empty ? "tool_mlines" : "tool_mlines" + fillSuffix[Math.Min(Math.Max(fill, 0), fillSuffix.Length - 1)];
+            btLine.BackgroundImage = getImgFromDiskOrRes(line, ImageExts);
+
+            btArrow.BackgroundImage?.Dispose();
+            btArrow.BackgroundImage = BuildArrowBtn(Root.ArrowHead[Root.CurrentArrow], Root.ArrowTail[Root.CurrentArrow],
+                ToolState.IsArrow(tool) ? Theme.Accent : Theme.Text);
+
+            string numb = "tool_numb";
+            if (tool == Tools.NumberTag)
+                numb = fill == Filling.WhiteFilled ? "tool_numb_fillW" : fill == Filling.BlackFilled ? "tool_numb_fillB" : "tool_numb_act";
+            btNumb.BackgroundImage = getImgFromDiskOrRes(numb, ImageExts);
+
+            btText.BackgroundImage = getImgFromDiskOrRes(tool == Tools.txtRightAligned ? "tool_txtR_act" : tool == Tools.txtLeftAligned ? "tool_txtL_act" : "tool_txtL", ImageExts);
+            btEdit.BackgroundImage = tool == Tools.Edit ? getImgFromDiskOrRes("tool_edit_act") : getImgFromDiskOrRes("tool_edit", ImageExts);
+            btClipArt.BackgroundImage = getImgFromDiskOrRes(tool == Tools.ClipArt ? "tool_clipart_act" : "tool_clipart", ImageExts);
+            btScaleRot.BackgroundImage = getImgFromDiskOrRes(tool == Tools.Scale ? "scale_act" : tool == Tools.Rotate ? "rotate_act" : "scale", ImageExts);
+            if (tool == Tools.Move)
+                btPan.BackgroundImage = getImgFromDiskOrRes("pan1_act", ImageExts);
+            else if (tool == Tools.Copy)
+                btPan.BackgroundImage = getImgFromDiskOrRes("pan_copy", ImageExts);
+
+            if (!gpSubTools.Visible)
+                return;
+            if ((tool == Tools.Hand && subTools_title.Contains("Hand")) || (tool == Tools.Rect && subTools_title.Contains("Rect"))
+                || (tool == Tools.Oval && subTools_title.Contains("Oval")))
+                changeActiveTool(fill, false, 1);
+            else if (ToolState.IsLine(tool) && subTools_title.Contains("Line"))
+                changeActiveTool(tool == Tools.Line ? 0 : fill + 1, false, 1);
+            else if (ToolState.IsArrow(tool) && subTools_title.Contains("Arrow"))
+                changeActiveTool(0, false, 1);
+            else if (ToolState.IsText(tool) && subTools_title.Contains("Text"))
+                changeActiveTool(tool == Tools.txtRightAligned ? 1 : 0, false, 1);
         }
 
         public void SelectPen(int pen)
@@ -4318,7 +4033,7 @@ namespace gInk
                                                 //Console.WriteLine("SelectPen : " + pen.ToString());
                                                 //System.Diagnostics.StackTrace t = new System.Diagnostics.StackTrace();
                                                 //Console.WriteLine(t.ToString());
-            if (pen == -4)
+            if (pen == PenMode.Lasso)
             {
                 if (AltKeyPressed() && Root.AltAsOneCommand >= 1 && SavedPen < 0)
                 {
@@ -4369,7 +4084,7 @@ namespace gInk
                     IC.Cursor = getCursFromDiskOrRes(Root.cursorarrowFileName, System.Windows.Forms.Cursors.NoMove2D);
                 }
             }
-            else if (pen == -3)
+            else if (pen == PenMode.Pan)
             {
                 if (AltKeyPressed() && Root.AltAsOneCommand >= 1 && SavedPen < 0)
                 {
@@ -4404,7 +4119,7 @@ namespace gInk
                     // No way to postpone a new attempt and considered as of no use.
                 }
             }
-            else if (pen == -2)
+            else if (pen == PenMode.Pointer)
             {
                 if (AltKeyPressed() && Root.AltAsOneCommand >= 1 && SavedPen < 0)
                 {
@@ -4428,7 +4143,7 @@ namespace gInk
                 // no change in selections : this will be reset ater returning from pointer mod
                 Root.LassoMode = false;
             }
-            else if (pen == -1)
+            else if (pen == PenMode.Eraser)
             {
                 if (AltKeyPressed() && Root.AltAsOneCommand >= 1 && SavedPen < 0)
                 {
@@ -4456,8 +4171,8 @@ namespace gInk
                 {
                     try
                     {
-                        if (st.ExtendedProperties.Contains(Root.ANIMATIONFRAMEIMG_GUID))
-                            Animations.Remove((int)st.ExtendedProperties[Root.ANIMATIONFRAMEIMG_GUID].Data);
+                        if (st.Info().HasAnimationFrame)
+                            Animations.Remove(st.Info().AnimationFrame);
                     }
                     catch { };
                 }
@@ -4603,11 +4318,8 @@ namespace gInk
                 Root.ImageStamp3 = ((ClipArtData)btClip3.Tag).Clone();
             try
             {
-                string st = Path.GetFullPath(Environment.ExpandEnvironmentVariables(Root.SaveStrokesPath));
-                if (!System.IO.Directory.Exists(st))
-                    System.IO.Directory.CreateDirectory(st);
-                if (IC.Ink.Strokes.Count > 0 && Root.AutoSaveStrokesAtExit)          // do not save it if there is no data to save
-                    SaveStrokes(st + "AutoSave.strokes.txt");
+                if (Root.AutoSaveStrokesAtExit)
+                    Document.AutoSave();
             }
             catch (Exception ex)
             {
@@ -4631,21 +4343,16 @@ namespace gInk
 
         public void btDock_Click(object sender, EventArgs e)
         {
-            longClickTimer.Stop();
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdDock(lp.Value);
+        }
 
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
+        /// <summary>Command behind btDock_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdDock(bool longPress)
+        {
 
-            TimeSpan tsp = DateTime.Now - MouseTimeDown;
-            if (Root.CurrentVideoFileName != "" && sender != null && tsp.TotalSeconds > Root.LongClickTime)    // longclick or rightclick on dock buttons to open addM3Entry only
+            if (Root.CurrentVideoFileName != "" && longPress)    // longclick or rightclick on dock buttons to open addM3Entry only
             {
                 AddM3UEntry();
                 return;
@@ -4678,7 +4385,7 @@ namespace gInk
                 return;
             }
 
-            PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue; PolyLineInProgress = null;
+            Poly.Reset();
             Root.gpPenWidthVisible = false;
             try
             {
@@ -4712,19 +4419,20 @@ namespace gInk
 
         public void btPointer_Click(object sender, EventArgs e)
         {
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdPointer(lp.Value);
+        }
 
-            PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue; PolyLineInProgress = null;
+        /// <summary>Short: toggle pointer mode. Long: window (inking area) mode.</summary>
+        public void CmdPointer(bool longPress)
+        {
+            Poly.Reset();
             Root.gpPenWidthVisible = false;
-            TimeSpan tsp = DateTime.Now - MouseTimeDown;
 
-            if (sender != null && tsp.TotalSeconds > Root.LongClickTime)
+            if (longPress)
             {
-                btWindowMode_Click2(sender, e);
+                btWindowMode_Click2(btPointer, EventArgs.Empty);
                 return;
             }
 
@@ -4732,7 +4440,7 @@ namespace gInk
             {
                 SavedTool = Root.ToolSelected;
                 SavedFilled = Root.FilledSelected;
-                SelectPen(-2);
+                SelectPen(PenMode.Pointer);
                 PointerModeSnaps.Clear();
                 if (Root.AltTabPointer && !Root.KeepUnDockedAtPointer)
                 {
@@ -4765,7 +4473,7 @@ namespace gInk
                     Rectangle r = RectangleToClient(new Rectangle(Left, Top, Width, Height));
                     //Stroke st = AddImageStroke(Left,Top,Right,Bottom, Path.GetFileNameWithoutExtension(PointerModeSnaps[i]), Filling.NoFrame);
                     Stroke st = AddImageStroke(r.Left, r.Top, r.Right, r.Bottom, Path.GetFileNameWithoutExtension(PointerModeSnaps[i]), Filling.NoFrame);
-                    try { st.ExtendedProperties.Remove(Root.FADING_PEN); } catch { };  // if the pen was fading we need to remove that 
+                    st.Info().Clear(Root.FADING_PEN);;  // if the pen was fading we need to remove that 
                 }
                 SaveUndoStrokes();
                 PointerModeSnaps.Clear();
@@ -4840,24 +4548,20 @@ namespace gInk
 
         private void btPenWidth_Click(object sender, EventArgs e)
         {
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdPenWidth(lp.Value);
+        }
+
+        /// <summary>Command behind btPenWidth_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdPenWidth(bool longPress)
+        {
 
             if (Root.PointerMode)
                 return;
 
-            TimeSpan tsp = DateTime.Now - MouseTimeDown;
 
-            if (sender != null && tsp.TotalSeconds > Root.LongClickTime)
+            if (longPress)
             {
                 StartStopPickUpColor(1);
             }
@@ -4893,7 +4597,7 @@ namespace gInk
                 // as a backup we assert the flag to do it later... 
                 // SetWindowInputRectFlag = true;
             }
-            PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue; PolyLineInProgress = null;
+            Poly.Reset();
             /*try
             {
                 this.Cursor = cursorsnap;
@@ -4918,33 +4622,29 @@ namespace gInk
 
         public void btSnap_Click(object sender, EventArgs e)
         {
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdSnapshot(lp.Value);
+        }
+
+        /// <summary>Command behind btSnap_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdSnapshot(bool longPress)
+        {
 
             StrokesSelection.Clear();
             SpotLightMode = false;
             Root.StrokeHovered = null;
             Root.UponAllDrawingUpdate = true;
 
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
 
             if (ZoomForm.Visible)
                 btZoom_click(btZoom, null);
 
-            TimeSpan tsp = DateTime.Now - MouseTimeDown;
 
             if (Root.Snapping > 0)
                 return;
 
-            if ((sender != null && tsp.TotalSeconds > Root.LongClickTime) ^ Root.SwapSnapsBehaviors)
+            if ((longPress) ^ Root.SwapSnapsBehaviors)
             {
                 StartSnapshot(true);
             }
@@ -5005,43 +4705,6 @@ namespace gInk
 
         DateTime LastTickTime;
         bool[] LastPenStatus = new bool[Root.MaxDisplayedPens];
-        bool LastFadingToggle = false;
-        bool LastEraserStatus = false;
-        bool LastVisibleStatus = false;
-        bool LastPointerStatus = false;
-        bool LastPanStatus = false;
-        bool LastScaleRotStatus = false;
-        bool LastUndoStatus = false;
-        bool LastRedoStatus = false;
-        bool LastSnapStatus = false;
-        bool LastClearStatus = false;
-        bool LastVideoStatus = false;
-        bool LastDockStatus = false;
-        bool LastHandStatus = false;
-        bool LastLineStatus = false;
-        bool LastRectStatus = false;
-        bool LastOvalStatus = false;
-        bool LastArrowStatus = false;
-        bool LastNumbStatus = false;
-        bool LastTextStatus = false;
-        bool LastEditStatus = false;
-        bool LastMoveStatus = false;
-        bool LastMagnetStatus = false;
-        bool LastZoomStatus = false;
-        bool LastClipArtStatus = false;
-        bool LastClipArt1Status = false;
-        bool LastClipArt2Status = false;
-        bool LastClipArt3Status = false;
-        bool LastPenWidthPlus = false;
-        bool LastPenWidthMinus = false;
-        bool LastColorPickupStatus = false;
-        bool LastColorEditStatus = false;
-        bool LastLineStyleStatus = false;
-        bool LastLassoStatus = false;
-        bool LastPagePrevStatus = false;
-        bool LastPageNextStatus = false;
-        bool LastLoadStrokesStatus = false;
-        bool LastSaveStrokesStatus = false;
 
         DateTime LongHkPress;
 
@@ -5259,11 +4922,11 @@ namespace gInk
             if (IC.EditingMode == InkOverlayEditingMode.Delete && !IC.CollectingInk && !Root.EraserMode)
                 IC.EditingMode = InkOverlayEditingMode.Ink;
 
-            if (Root.ToolSelected == Tools.PatternLine && PatternLineSteps == 2 && LineForPatterns != null)
+            if (Root.ToolSelected == Tools.PatternLine && Pattern.Step == 2 && Pattern.Line != null)
             {
-                Console.Write("Pat "); Console.WriteLine(PatternLastPtIndex);
-                List<Point> r = getEquiPointsFromStroke(LineForPatterns, PatternDist, ref PatternLastPtIndex, ref PatternLastPtRemain, -Root.ImageStamp.X / 2, -Root.ImageStamp.Y / 2, true);
-                PatternPoints.AddRange(r);
+                Console.Write("Pat "); Console.WriteLine(Pattern.LastPtIndex);
+                List<Point> r = getEquiPointsFromStroke(Pattern.Line, Pattern.Distance, ref Pattern.LastPtIndex, ref Pattern.LastPtRemain, -Root.ImageStamp.X / 2, -Root.ImageStamp.Y / 2, true);
+                Pattern.Points.AddRange(r);
             }
 
             if (Root.FormDisplay == null || !Root.FormDisplay.Visible)
@@ -5381,9 +5044,9 @@ namespace gInk
                     //Stroke st = IC.Ink.Strokes[i];
                     if (st.Deleted)
                         FadingList.Remove(st);
-                    else if (st.ExtendedProperties.Contains(Root.FADING_PEN))
+                    else if (st.Info().IsFading)
                     {
-                        Int64 j = (Int64)(st.ExtendedProperties[Root.FADING_PEN].Data);
+                        Int64 j = st.Info().FadeAtTicks;
                         if (DateTime.Now.Ticks > j)
                         {
                             if (st.DrawingAttributes.Transparency == 255)
@@ -5616,11 +5279,11 @@ namespace gInk
             {
                 // customized close key or ESC in key : Exit
                 short retVal;
-                if (Root.Hotkey_Close.Key != 0)
+                if (Root.Hotkeys[HotkeyId.Close].Key != 0)
                 {
-                    retVal = GetKeyState(Root.Hotkey_Close.Key);
+                    retVal = GetKeyState(Root.Hotkeys[HotkeyId.Close].Key);
                     if (Root.Snapping > 0)
-                        retVal |= GetKeyState(Root.Hotkey_SnapClose.Key);
+                        retVal |= GetKeyState(Root.Hotkeys[HotkeyId.SnapClose].Key);
                     if ((retVal & 0x8000) == 0x8000 && (LastESCStatus & 0x8000) == 0x0000 && !TextEdited)
                     {
                         if (Root.Snapping > 0)
@@ -5852,10 +5515,8 @@ namespace gInk
                             if (p >= Root.MaxPenCount)
                                 p = 0;
                         }
-                        //SelectPen(p);
-                        MouseTimeDown = DateTime.Now;
                         LongHkPress = DateTime.Now.AddSeconds(Root.LongHKPressDelay);
-                        btColor_Click(btPen[p], null);
+                        CmdPen(btPen[p], false);
                     }
                     if (LastPenStatus[0] && !pressed)
                         LongHkPress = DateTime.Now.AddYears(1);
@@ -5873,10 +5534,8 @@ namespace gInk
                         pressed = ((GetKeyState(Root.Hotkey_Pens[p].Key) & 0x8000) == 0x8000) && Root.Hotkey_Pens[p].ModifierMatch(control && !Root.PensExtraSet, alt, shift && !Root.PensExtraSet, win);
                         if (pressed && !LastPenStatus[p])
                         {
-                            //SelectPen(p);
-                            MouseTimeDown = DateTime.Now;
                             LongHkPress = DateTime.Now.AddSeconds(Root.LongHKPressDelay);
-                            btColor_Click(btPen[p], null); // behavior with ctrl or shift will be performed through FirstPenDisplayed in btColor
+                            CmdPen(btPen[p], false); // behavior with ctrl or shift will be performed through FirstPenDisplayed
                         }
                         if (LastPenStatus[p] && !pressed)
                             LongHkPress = DateTime.Now.AddYears(1);
@@ -5889,400 +5548,22 @@ namespace gInk
                     }
                 }
 
-                pressed = (GetKeyState(Root.Hotkey_FadingToggle.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastFadingToggle && Root.Hotkey_FadingToggle.ModifierMatch(control, alt, shift, win))
-                {
-                    FadingToggle(Root.CurrentPen);
-                }
-                LastFadingToggle = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Eraser.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastEraserStatus && Root.Hotkey_Eraser.ModifierMatch(control, alt, shift, win))
-                {
-                    SelectPen(-1);
-                    FromHandToLineOnShift = false;
-                }
-                LastEraserStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_InkVisible.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastVisibleStatus && Root.Hotkey_InkVisible.ModifierMatch(control, alt, shift, win))
-                {
-                    btInkVisible_Click(null, null);
-                }
-                LastVisibleStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Undo.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastUndoStatus && Root.Hotkey_Undo.ModifierMatch(control, alt, shift, win))
-                {
-                    btUndo_Click(null, null);  // prefered in order to process also undo selection
-                }
-                LastUndoStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Redo.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastRedoStatus && Root.Hotkey_Redo.ModifierMatch(control, alt, shift, win))
-                {
-                    Root.RedoInk();
-                }
-                LastRedoStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Pointer.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastPointerStatus)
-                {
-                    /*if (AltKeyPressed())
-                        MouseTimeDown = DateTime.FromBinary(0);
-                    else
-                        MouseTimeDown = DateTime.Now;*/
-                    LongHkPress = DateTime.Now.AddSeconds(Root.LongHKPressDelay);
-                }
-                if (LastPointerStatus && (!pressed || (DateTime.Now.CompareTo(LongHkPress) > 0)))
-                {
-                    if (DateTime.Now.CompareTo(LongHkPress) < 0)
-                        MouseTimeDown = DateTime.Now;
-                    else
-                        MouseTimeDown = DateTime.FromBinary(0);
-                    LongHkPress = DateTime.Now.AddYears(1);
-                    LastPointerStatus = pressed; // bt could be long... to prevent to restart process...
-                    btPointer_Click(btPointer, null);
-                }
-                LastPointerStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Pan.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastPanStatus && Root.Hotkey_Pan.ModifierMatch(control, alt, shift, win))
-                {
-                    btPan_Click(null, null);//SelectPen(-3);
-                    FromHandToLineOnShift = false;
-                }
-                LastPanStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_ScaleRotate.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastScaleRotStatus && Root.Hotkey_ScaleRotate.ModifierMatch(control, alt, shift, win))
-                {
-                    if (Root.ToolSelected != Tools.Scale)
-                        btScaleRot_Click(0, null);
-                    else
-                        btScaleRot_Click(1, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastScaleRotStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Clear.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastClearStatus)
-                {
-                    /*if (AltKeyPressed())
-                        MouseTimeDown = DateTime.FromBinary(0);
-                    else
-                        MouseTimeDown = DateTime.Now;*/
-                    LongHkPress = DateTime.Now.AddSeconds(Root.LongHKPressDelay);
-                }
-                if (LastClearStatus && (!pressed || (DateTime.Now.CompareTo(LongHkPress) > 0)))
-                {
-                    if (DateTime.Now.CompareTo(LongHkPress) < 0)
-                        MouseTimeDown = DateTime.Now;
-                    else
-                        MouseTimeDown = DateTime.FromBinary(0);
-                    LastClearStatus = pressed; // bt could be long... to prevent to restart process...
-                    LongHkPress = DateTime.Now.AddYears(1);
-                    btClear_Click(btClear, null);
-                }
-                LastClearStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Video.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastVideoStatus && Root.Hotkey_Video.ModifierMatch(control, alt, shift, win))
-                {
-                    btVideo_Click(null, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastVideoStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_DockUndock.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastDockStatus && Root.Hotkey_DockUndock.ModifierMatch(control, alt, shift, win))
-                {
-                    btDock_Click(null, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastDockStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Snap.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastSnapStatus && Root.Hotkey_Snap.ModifierMatch(control, alt, shift, win))
-                {
-                    if (AltKeyPressed() && !Root.Hotkey_Clear.Alt)
-                        MouseTimeDown = DateTime.FromBinary(0);
-                    else
-                        MouseTimeDown = DateTime.Now;
-                    btSnap_Click(btSnap, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastSnapStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Hand.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastHandStatus && Root.Hotkey_Hand.ModifierMatch(control, alt, shift, win))
-                {
-                    btTool_Click(btHand, null);
-                }
-                LastHandStatus = pressed;
-
                 // if shift is pressed in handtool we go to line tool temporaly
                 if (Root.AltAsOneCommand >= 1)
                 {
                     if (Root.ToolSelected == Tools.Hand && (shift || control))
                     {
-                        btTool_Click(btLine, null);
+                        CmdTool(btLine, false);
                         FromHandToLineOnShift = true;
                     }
                     if (FromHandToLineOnShift && !(shift || control))
                     {
-                        btTool_Click(btHand, null);
+                        CmdTool(btHand, false);
                         FromHandToLineOnShift = false;
                     }
                 }
-                pressed = (GetKeyState(Root.Hotkey_Line.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastLineStatus && Root.Hotkey_Line.ModifierMatch(control, alt, shift, win))
-                {
-                    btTool_Click(btLine, null);
-                }
-                LastLineStatus = pressed;
 
-                pressed = (GetKeyState(Root.Hotkey_Rect.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastRectStatus && Root.Hotkey_Rect.ModifierMatch(control, alt, shift, win))
-                {
-                    btTool_Click(btRect, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastRectStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Oval.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastOvalStatus && Root.Hotkey_Oval.ModifierMatch(control, alt, shift, win))
-                {
-                    btTool_Click(btOval, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastOvalStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Arrow.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastArrowStatus && Root.Hotkey_Arrow.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    LongHkPress = DateTime.Now.AddSeconds(Root.LongHKPressDelay);
-                }
-                if (LastArrowStatus && !pressed && DateTime.Now.CompareTo(LongHkPress) < 0)
-                {
-                    LongHkPress = DateTime.Now.AddYears(1);
-                    MouseTimeDown = DateTime.Now;
-                    LastArrowStatus = pressed; // btSave will be long... to prevent to restart process...
-                    btTool_Click(btArrow, null);
-                    FromHandToLineOnShift = false;
-                }
-                if (LastArrowStatus && pressed && DateTime.Now.CompareTo(LongHkPress) > 0)
-                {
-                    LongHkPress = DateTime.Now.AddYears(1);
-                    MouseTimeDown = DateTime.FromBinary(0);
-                    btTool_Click(btArrow, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastArrowStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Numb.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastNumbStatus && Root.Hotkey_Numb.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    btTool_Click(btNumb, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastNumbStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Text.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastTextStatus && Root.Hotkey_Text.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    btTool_Click(btText, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastTextStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Edit.Key) & 0x8000) == 0x8000;
-                 if (pressed && !LastEditStatus && Root.Hotkey_Edit.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    btTool_Click(btEdit, null);
-                }
-                LastEditStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Move.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastMoveStatus && Root.Hotkey_Move.ModifierMatch(control, alt, shift, win))
-                {
-                    btPan_Click(null, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastMoveStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Magnet.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastMagnetStatus && Root.Hotkey_Magnet.ModifierMatch(control, alt, shift, win))
-                {
-                    btMagn_Click(null, null);
-                }
-                LastMagnetStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Zoom.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastZoomStatus && Root.Hotkey_Zoom.ModifierMatch(control, alt, shift, win))
-                {
-                    btZoom_click(null, null);
-                }
-                LastZoomStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_ClipArt.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastClipArtStatus && Root.Hotkey_ClipArt.ModifierMatch(control, alt, shift, win))
-                {
-                    btTool_Click(btClipArt, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastClipArtStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_ClipArt1.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastClipArt1Status && Root.Hotkey_ClipArt1.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    btTool_Click(btClip1, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastClipArt1Status = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_ClipArt2.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastClipArt2Status && Root.Hotkey_ClipArt2.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    btTool_Click(btClip2, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastClipArt2Status = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_ClipArt3.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastClipArt3Status && Root.Hotkey_ClipArt3.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    btTool_Click(btClip3, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastClipArt3Status = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_PenWidthPlus.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastPenWidthPlus && Root.Hotkey_PenWidthPlus.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    PenWidth_Change(Root.PenWidth_Delta);
-                    FromHandToLineOnShift = false;
-                }
-                LastPenWidthPlus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_PenWidthMinus.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastPenWidthMinus && Root.Hotkey_PenWidthMinus.ModifierMatch(control, alt, shift, win))
-                {
-                    MouseTimeDown = DateTime.Now;
-                    PenWidth_Change(-Root.PenWidth_Delta);
-                    FromHandToLineOnShift = false;
-                }
-                LastPenWidthMinus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_ColorPickup.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastColorPickupStatus && Root.Hotkey_ColorPickup.ModifierMatch(control, alt, shift, win))
-                {
-                    if (!Root.ColorPickerMode)
-                        StartStopPickUpColor(1);
-                    else
-                        StartStopPickUpColor(0);
-                    FromHandToLineOnShift = false;
-                }
-                LastColorPickupStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_Lasso.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastLassoStatus && Root.Hotkey_Lasso.ModifierMatch(control, alt, shift, win))
-                {
-                    btLasso_Click(null, null);
-                    FromHandToLineOnShift = false;
-                }
-                LastLassoStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_ColorEdit.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastColorEditStatus && Root.Hotkey_ColorEdit.ModifierMatch(control, alt, shift, win))
-                {
-                    if (Root.CurrentPen >= 0)
-                        btColor_LongClick(btPen[Root.CurrentPen]);
-                    FromHandToLineOnShift = false;
-                }
-                LastColorEditStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_LineStyle.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastLineStyleStatus && Root.Hotkey_LineStyle.ModifierMatch(control, alt, shift, win))
-                {
-                    if (Root.CurrentPen >= 0)
-                        SelectNextLineStyle(btPen[Root.CurrentPen]);
-                    FromHandToLineOnShift = false;
-                }
-                LastLineStyleStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_PagePrev.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastPagePrevStatus && Root.Hotkey_PagePrev.ModifierMatch(control, alt, shift, win))
-                {
-                    btPagePrev_Click(btPagePrev,null);
-                    LastPagePrevStatus = false;
-                }
-                LastPagePrevStatus = pressed;
-
-                pressed = (GetKeyState(Root.Hotkey_PageNext.Key) & 0x8000) == 0x8000;
-                if (pressed && !LastPageNextStatus && Root.Hotkey_PageNext.ModifierMatch(control, alt, shift, win))
-                {
-                    btPageNext_Click(btPagePrev,null);
-                    LastPageNextStatus = false;
-                }
-                LastPageNextStatus = pressed;
-
-                pressed = ((GetKeyState(Root.Hotkey_LoadStrokes.Key) & 0x8000) == 0x8000) && Root.Hotkey_LoadStrokes.ModifierMatch(control, alt, shift, win);
-                if (pressed && !LastLoadStrokesStatus)
-                {
-                    /*if (AltKeyPressed())
-                        MouseTimeDown = DateTime.FromBinary(0);
-                    else
-                        MouseTimeDown = DateTime.Now;*/
-                    LongHkPress = DateTime.Now.AddSeconds(Root.LongHKPressDelay);
-                }
-                if (LastLoadStrokesStatus && !pressed && DateTime.Now.CompareTo(LongHkPress) < 0)
-                {
-                    LongHkPress = DateTime.Now.AddYears(1);
-                    MouseTimeDown = DateTime.Now;
-                    LastSaveStrokesStatus = pressed; // btSave will be long... to prevent to restart process...
-                    btLoad_Click(btLoad, null);
-                }
-                if (LastLoadStrokesStatus && pressed && DateTime.Now.CompareTo(LongHkPress) > 0)
-                {
-                    LongHkPress = DateTime.Now.AddYears(1);
-                    MouseTimeDown = DateTime.FromBinary(0);
-                    btLoad_Click(btLoad, null);
-                }
-                LastLoadStrokesStatus = pressed;
-
-                pressed = ((GetKeyState(Root.Hotkey_SaveStrokes.Key) & 0x8000) == 0x8000) && Root.Hotkey_SaveStrokes.ModifierMatch(control, alt, shift, win);
-                //if (pressed && !LastSaveStrokesStatus && Root.Hotkey_SaveStrokes.ModifierMatch(control, alt, shift, win))
-                if (pressed && !LastSaveStrokesStatus)
-                {
-                    /*if (AltKeyPressed())
-                        MouseTimeDown = DateTime.FromBinary(0);
-                    else
-                        MouseTimeDown = DateTime.Now;*/
-                    LongHkPress = DateTime.Now.AddSeconds(Root.LongHKPressDelay);
-                }
-                if (LastSaveStrokesStatus && !pressed && DateTime.Now.CompareTo(LongHkPress) < 0)
-                {
-                    LongHkPress = DateTime.Now.AddYears(1);
-                    MouseTimeDown = DateTime.Now;
-                    LastSaveStrokesStatus = pressed; // btSave will be long... to prevent to restart process...
-                    btSave_Click(btSave, null);
-                }
-                if (LastSaveStrokesStatus && pressed && DateTime.Now.CompareTo(LongHkPress) > 0)
-                {
-                    LongHkPress = DateTime.Now.AddYears(1);
-                    MouseTimeDown = DateTime.FromBinary(0);
-                    btSave_Click(btSave, null);
-                }
-                LastSaveStrokesStatus = pressed;
+                PollHotkeys(new Modifiers { Control = control, Alt = alt, Shift = shift, Win = win });
 
                 //Console.WriteLine("LongHkPress" + LongHkPress.ToBinary().ToString());
             }
@@ -6398,13 +5679,13 @@ namespace gInk
 				ToolbarMoved = false;
 				return;
 			}
-            PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue; PolyLineInProgress = null;
+            Poly.Reset();
             if (KeyCodeState(SnapInPointerKeys.Alt))
             {
-                if (Root.FormCollection.IC.Ink.Strokes[0].ExtendedProperties.Contains(Root.ISHIDDEN_GUID))
-                    Root.FormCollection.IC.Ink.Strokes[0].ExtendedProperties.Remove(Root.ISHIDDEN_GUID);
+                if (Root.FormCollection.IC.Ink.Strokes[0].Info().IsHidden)
+                    Root.FormCollection.IC.Ink.Strokes[0].Info().IsHidden = false;
                 else
-                    Root.FormCollection.IC.Ink.Strokes[0].ExtendedProperties.Add(Root.ISHIDDEN_GUID, true);
+                    Root.FormCollection.IC.Ink.Strokes[0].Info().IsHidden = true;
                 Root.UponAllDrawingUpdate = true;
             }
             else
@@ -6416,7 +5697,7 @@ namespace gInk
             Stroke stk = AddRectStroke(0,0,Width ,Height , Filling.PenColorFilled);
             stk.DrawingAttributes.Transparency = (byte)(255 - A);
             stk.DrawingAttributes.Color = Color.FromArgb(A, B, C, D);
-            stk.ExtendedProperties.Add(Root.ISBACKGROUND_GUID, true);
+            stk.Info().IsBackground = true;
             SaveUndoStrokes();
             Root.UponAllDrawingUpdate = true;
             return stk;
@@ -6483,7 +5764,7 @@ namespace gInk
 
             if (Root.PenAttr[pen].ExtendedProperties.Contains(Root.FADING_PEN))
             {
-                try { Root.PenAttr[pen].ExtendedProperties.Remove(Root.FADING_PEN); } catch { };
+                Root.PenAttr[pen].ExtendedProperties.Unset(Root.FADING_PEN);;
             }
             else
                 Root.PenAttr[pen].ExtendedProperties.Add(Root.FADING_PEN, Root.TimeBeforeFading);
@@ -6494,26 +5775,22 @@ namespace gInk
 
         public void btClear_Click(object sender, EventArgs e)
         {
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdClear(lp.Value);
+        }
+
+        /// <summary>Command behind btClear_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdClear(bool longPress)
+        {
             //if(sender != null)
             //    (sender as Button).RightToLeft = RightToLeft.No;
             btClear.RightToLeft = RightToLeft.No;
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (sender is ContextMenu) 
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-			{
-				ToolbarMoved = false;
-				return;
-			}
 
             StopAllZooms();
 
-            TimeSpan tsp = DateTime.Now - MouseTimeDown;
-            PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue; PolyLineInProgress = null;
-            if (sender != null && tsp.TotalSeconds > Root.LongClickTime)
+            Poly.Reset();
+            if (longPress)
             {   
                 int rst = SelectCleanBackground();
                 if (rst >= 0)
@@ -6574,7 +5851,7 @@ namespace gInk
                     string s = Root.NextLineStyleString(Root.LineStyleToString(Root.PenAttr[b].ExtendedProperties),true);
                     DashStyle ds = Root.LineStyleFromString(s);
                     if (ds == DashStyle.Custom)
-                        try { Root.PenAttr[b].ExtendedProperties.Remove(Root.DASHED_LINE_GUID); } catch { }
+                        Root.PenAttr[b].ExtendedProperties.Unset(Root.DASHED_LINE_GUID);
                     else
                         Root.PenAttr[b].ExtendedProperties.Add(Root.DASHED_LINE_GUID, ds);
                     btPen[b].BackgroundImage = buildPenIcon(Root.PenAttr[b + FirstPenDisplayed].Color, Root.PenAttr[b + FirstPenDisplayed].Transparency, false,
@@ -6628,22 +5905,18 @@ namespace gInk
         }
 
         public void btColor_Click(object sender, EventArgs e)
-		{
-            longClickTimer.Stop();
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-			{
-				ToolbarMoved = false;
-				return;
-			}
-            PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue; PolyLineInProgress = null;
-            TimeSpan tsp = DateTime.Now - MouseTimeDown;
+        {
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdPen(sender, lp.Value);
+        }
+
+        /// <summary>Command behind btColor_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdPen(object sender, bool longPress)
+        {
+            Poly.Reset();
             //Console.WriteLine(string.Format("{1},t = {0:N3}", tsp.TotalSeconds,e.ToString()));
-            if (sender != null && tsp.TotalSeconds > Root.LongClickTime)
+            if (longPress)
             {
                 btColor_LongClick(sender);
             }
@@ -6684,20 +5957,16 @@ namespace gInk
 
         private void btVideo_Click(object sender, EventArgs e)
         {
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdVideo(lp.Value);
+        }
+
+        /// <summary>Command behind btVideo_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdVideo(bool longPress)
+        {
             // long click  = start/stop ; short click = pause(start if not started)/resume
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
-            PolyLineLastX = Int32.MinValue; PolyLineLastY = Int32.MinValue; PolyLineInProgress = null;
-            TimeSpan tsp = DateTime.Now - MouseTimeDown;
+            Poly.Reset();
             if (Root.VideoRecordMode == VideoRecordMode.NoVideo) // button should be hidden but as security we do the check
                 return;
 
@@ -6705,7 +5974,7 @@ namespace gInk
             {
                 VideoRecordStart();
             }
-            else if ((sender != null && tsp.TotalSeconds > Root.LongClickTime) || Root.VideoRecordMode == VideoRecordMode.OBSBcst) // there is only start/stop for Broadcast 
+            else if ((longPress) || Root.VideoRecordMode == VideoRecordMode.OBSBcst) // there is only start/stop for Broadcast 
             {
                 VideoRecordStop();
             }
@@ -7083,20 +6352,16 @@ namespace gInk
 
         public void btTool_Click(object sender, EventArgs e)
         {
-            //btClear.RightToLeft = RightToLeft.No;
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdTool(sender, lp.Value);
+        }
 
-            TimeSpan tsp = DateTime.Now - MouseTimeDown;
+        /// <summary>Command behind btTool_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdTool(object sender, bool longPress)
+        {
+            //btClear.RightToLeft = RightToLeft.No;
+
             if(ClipartsDlg.Visible)
             {
                 //Console.WriteLine("Close ClipArtDlg");
@@ -7154,7 +6419,7 @@ namespace gInk
                 CustomizeAndOpenSubTools(-1, "SubToolsArrow", new string[] { "tool_enAr_act", "tool_stAr_act" }, Root.Local.ArrowSubToolsHints,
                                      new Func<int, bool>[] { ii => { SelectTool(Tools.StartArrow ,Filling.Empty); return true; },
                                                              ii => { SelectTool(Tools.EndArrow ,Filling.Empty); return true; } });
-                if (sender != null && tsp.TotalSeconds > Root.LongClickTime)
+                if (longPress)
                 {
                     AllowInteractions(true);
                     ArrowSelDlg dlg = new ArrowSelDlg(Root);
@@ -7174,7 +6439,7 @@ namespace gInk
                                                              ii => { SelectTool(Tools.NumberTag,Filling.WhiteFilled); return true; },
                                                              ii => { SelectTool(Tools.NumberTag,Filling.BlackFilled ); return true; } });
 
-                if (sender != null && tsp.TotalSeconds > Root.LongClickTime)
+                if (longPress)
                 {
                     TagFontBtn_Modify();
                     return;
@@ -7191,7 +6456,7 @@ namespace gInk
                 i = Tools.txtLeftAligned;
             }
             else if (((Button)sender).Name.Contains("Edit"))
-                if (sender != null && tsp.TotalSeconds > Root.LongClickTime)
+                if (longPress)
                 {
                     FontBtn_Modify();
                     return;
@@ -7220,9 +6485,9 @@ namespace gInk
                         else
                             i = Tools.ClipArt;
 
-                        LineForPatterns = null;
-                        PatternLastPtIndex = -1;
-                        PatternLastPtRemain = 0;
+                        Pattern.Line = null;
+                        Pattern.LastPtIndex = -1;
+                        Pattern.LastPtRemain = 0;
                     }
                 }
                 catch
@@ -7240,7 +6505,7 @@ namespace gInk
             }
             else if (((Button)sender).Name.Contains("Clip"))    // i.e.Clip1/Clip2/Clip3
             {
-                if (sender != null && tsp.TotalSeconds > Root.LongClickTime)
+                if (longPress)
                 {
                     AllowInteractions(true);
                     TextEdited = true;
@@ -7300,7 +6565,7 @@ namespace gInk
 				return;
 			}
 
-			SelectPen(-1);
+			SelectPen(PenMode.Eraser);
 		}
 
 
@@ -7309,7 +6574,7 @@ namespace gInk
             CustomizeAndOpenSubTools(-1, "PanSubTools",new string[] { "pan1_act" , "pan_copy","pan_act"  } , Root.Local.PanSubToolsHints,
                                      new Func<int, bool>[] { i => { SelectPen(LastPenSelected); SelectTool(Tools.Move); return true; },
                                                              i => { SelectPen(LastPenSelected); SelectTool(Tools.Copy); return true; },
-                                                             i => { SelectPen(-3); return true; } });
+                                                             i => { SelectPen(PenMode.Pan); return true; } });
 			if (ToolbarMoved)
 			{
 				ToolbarMoved = false;
@@ -7683,13 +6948,11 @@ namespace gInk
 
         public void RestorePolylineData(Stroke st)
         {
-            if (PolyLineLastX == Int32.MinValue)
+            if (!Poly.Started)
                 return;
             Point pt = st.GetPoint(st.GetPoints().Length - 1);
             IC.Renderer.InkSpaceToPixel(Root.FormDisplay.gOneStrokeCanvus, ref pt);
-            PolyLineInProgress = st;
-            PolyLineLastX = pt.X;
-            PolyLineLastY = pt.Y;
+            Poly.Resume(st, pt.X, pt.Y);
         }
 
         public void AllowInteractions(bool enter)
@@ -7929,10 +7192,10 @@ namespace gInk
                             stk.DrawingAttributes.ExtendedProperties.Add(Root.DASHED_LINE_GUID, ds);
                         }
                         //else
-                        //    try { stk.DrawingAttributes.ExtendedProperties.Remove(Root.DASHED_LINE_GUID); } catch { }
+                        //    stk.DrawingAttributes.ExtendedProperties.Unset(Root.DASHED_LINE_GUID);
                     }
                     //else
-                    //    try { stk.DrawingAttributes.ExtendedProperties.Remove(Root.DASHED_LINE_GUID); } catch { }
+                    //    stk.DrawingAttributes.ExtendedProperties.Unset(Root.DASHED_LINE_GUID);
                     do
                     {
                         st = fileout.ReadLine();
@@ -7986,9 +7249,9 @@ namespace gInk
                             }
                             if (guid == Root.ANIMATIONFRAMEIMG_GUID)
                             {
-                                AnimationStructure ani = buildAni((string)(stk.ExtendedProperties[Root.IMAGE_GUID].Data));
+                                AnimationStructure ani = buildAni(stk.Info().ImageFile);
                                 Animations.Add(AniPoolIdx, ani);
-                                stk.ExtendedProperties.Add(Root.ANIMATIONFRAMEIMG_GUID, AniPoolIdx);
+                                stk.Info().AnimationFrame = AniPoolIdx;
                                 AniPoolIdx++;
                             }
                         }
@@ -7999,23 +7262,23 @@ namespace gInk
                         }
                         while (st.StartsWith("#"));
                     }
-                    if (stk.ExtendedProperties.Contains(Root.ARROWSTART_GUID))
+                    if (stk.Info().HasArrowStart)
                     {
-                        double theta = Math.Atan2((int)stk.ExtendedProperties[Root.ARROWEND_Y_GUID].Data - (int)stk.ExtendedProperties[Root.ARROWSTART_Y_GUID].Data,
-                                                  (int)stk.ExtendedProperties[Root.ARROWEND_X_GUID].Data - (int)stk.ExtendedProperties[Root.ARROWSTART_X_GUID].Data);
+                        double theta = Math.Atan2(stk.Info().ArrowEndY - stk.Info().ArrowStartY,
+                                                  stk.Info().ArrowEndX - stk.Info().ArrowStartX);
                         Bitmap bmp = PrepareArrowBitmap(Root.ArrowHead[Root.CurrentArrow], stk.DrawingAttributes.Color, stk.DrawingAttributes.Transparency,
                                                    Root.HiMetricToPixel(stk.DrawingAttributes.Width), (float)theta, out l);
                         StoredArrowImages.Add(bmp);
-                        stk.ExtendedProperties.Add(Root.ARROWSTART_GUID, StoredArrowImages.Count - 1);
+                        stk.Info().ArrowStartIndex = StoredArrowImages.Count - 1;
                     }
-                    if (stk.ExtendedProperties.Contains(Root.ARROWEND_GUID))
+                    if (stk.Info().HasArrowEnd)
                     {
-                        double theta = Math.Atan2((int)stk.ExtendedProperties[Root.ARROWEND_Y_GUID].Data - (int)stk.ExtendedProperties[Root.ARROWSTART_Y_GUID].Data,
-                                                  (int)stk.ExtendedProperties[Root.ARROWEND_X_GUID].Data - (int)stk.ExtendedProperties[Root.ARROWSTART_X_GUID].Data);
+                        double theta = Math.Atan2(stk.Info().ArrowEndY - stk.Info().ArrowStartY,
+                                                  stk.Info().ArrowEndX - stk.Info().ArrowStartX);
                         Bitmap bmp = PrepareArrowBitmap(Root.ArrowTail[Root.CurrentArrow], stk.DrawingAttributes.Color, stk.DrawingAttributes.Transparency,
                                                    Root.HiMetricToPixel(stk.DrawingAttributes.Width), (float)(Math.PI + theta), out l);
                         StoredArrowImages.Add(bmp);
-                        stk.ExtendedProperties.Add(Root.ARROWEND_GUID, StoredArrowImages.Count - 1);
+                        stk.Info().ArrowEndIndex = StoredArrowImages.Count - 1;
 
                     }
                     stk.DrawingAttributes = stk.DrawingAttributes.Clone();
@@ -8032,18 +7295,15 @@ namespace gInk
 
         public void btLoad_Click(object sender, EventArgs e)
         {
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
-            if (sender != null && (DateTime.Now - MouseTimeDown).TotalSeconds > Root.LongClickTime)
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdLoadStrokes(lp.Value);
+        }
+
+        /// <summary>Command behind btLoad_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdLoadStrokes(bool longPress)
+        {
+            if (longPress)
             {
                 if (SaveStrokeFile == "")
                     SaveStrokeFile = Path.GetFullPath(Environment.ExpandEnvironmentVariables(Root.SaveStrokesPath + "trunk.strokes.txt"));
@@ -8066,7 +7326,7 @@ namespace gInk
                 }
             }
             if (SaveStrokeFile == "")
-                LoadStrokes(Path.GetFullPath(Environment.ExpandEnvironmentVariables(Root.SaveStrokesPath + "AutoSave.strokes.txt")));
+                LoadStrokes(Document.AutoSaveFile);
             else
                 LoadStrokes(SaveStrokeFile);
             SaveUndoStrokes();
@@ -8075,39 +7335,33 @@ namespace gInk
 
         private void btLasso_Click(object sender, EventArgs e)
         {
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdLasso(lp.Value);
+        }
+
+        /// <summary>Command behind btLasso_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdLasso(bool longPress)
+        {
             StrokesSelection.Clear();
-            SelectPen(-4);
+            SelectPen(PenMode.Lasso);
 
             return;
         }
 
         public void btSave_Click(object sender, EventArgs e)
         {
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (sender is ContextMenu)
-            {
-                sender = (sender as ContextMenu).SourceControl;
-                MouseTimeDown = DateTime.FromBinary(0);
-            }
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
+            bool? lp = BeginToolbarClick(ref sender);
+            if (lp != null)
+                CmdSaveStrokes(lp.Value);
+        }
+
+        /// <summary>Command behind btSave_Click; longPress = long click, right click or long hotkey press.</summary>
+        public void CmdSaveStrokes(bool longPress)
+        {
             do
             {
-                if ((sender != null &&  (DateTime.Now - MouseTimeDown).TotalSeconds > Root.LongClickTime)|| SaveStrokeFile == "")
+                if ((longPress)|| SaveStrokeFile == "")
                 {
                     string sav = SaveStrokeFile;
                     if (SaveStrokeFile == "")
@@ -8299,89 +7553,28 @@ namespace gInk
 
         public void btPagePrev_Click(object sender, EventArgs e)
         {
-            string st = Path.GetFullPath(Environment.ExpandEnvironmentVariables(Root.SaveStrokesPath));
-
             btPagePrev.RightToLeft = RightToLeft.No;
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
-            StopAllZooms();
+            if (BeginToolbarClick(ref sender) != null)
+                CmdPagePrev();
+        }
 
-            if (PageIndex>0)
-            {
-                try
-                {
-                    SaveStrokes(st+"Page"+PageIndex.ToString()+".strokes.txt");
-                    Console.WriteLine("Load "+st + "Page" + PageIndex.ToString() + ".strokes.txt");
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(SaveStrokeFile);
-                    string errorMsg = "Silent exception logged \r\n:" + ex.Message + "\r\n\r\nStack Trace:\r\n" + ex.StackTrace + "\r\n\r\n";
-                    Program.WriteErrorLog(errorMsg);
-                };
-                PageIndex--;
-                btClear_Click(null, null);
-                try
-                {
-                    LoadStrokes(st + "Page" + PageIndex.ToString() + ".strokes.txt");
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(SaveStrokeFile);
-                    string errorMsg = "Silent exception logged \r\n:" + ex.Message + "\r\n\r\nStack Trace:\r\n" + ex.StackTrace + "\r\n\r\n";
-                    Program.WriteErrorLog(errorMsg);
-                };
-            }
+        public void CmdPagePrev()
+        {
+            StopAllZooms();
+            Document.PreviousPage();
         }
 
         public void btPageNext_Click(object sender, EventArgs e)
         {
-            string st = Path.GetFullPath(Environment.ExpandEnvironmentVariables(Root.SaveStrokesPath));
-
             btPageNext.RightToLeft = RightToLeft.No;
-            longClickTimer.Stop(); // for an unkown reason the mouse arrives later
-            if (ToolbarMoved)
-            {
-                ToolbarMoved = false;
-                return;
-            }
+            if (BeginToolbarClick(ref sender) != null)
+                CmdPageNext();
+        }
+
+        public void CmdPageNext()
+        {
             StopAllZooms();
-
-            try
-            {
-                SaveStrokes(st + "Page" + PageIndex.ToString() + ".strokes.txt");
-                Console.WriteLine("Load " + st + "Page" + PageIndex.ToString() + ".strokes.txt");
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(SaveStrokeFile);
-                string errorMsg = "Silent exception logged \r\n:" + ex.Message + "\r\n\r\nStack Trace:\r\n" + ex.StackTrace + "\r\n\r\n";
-                Program.WriteErrorLog(errorMsg);
-            };
-            PageIndex++;
-            btClear_Click(null, null);
-
-            if (PageIndex <= PageMax)
-            {
-                try
-                {
-                    LoadStrokes(st + "Page" + PageIndex.ToString() + ".strokes.txt");
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(SaveStrokeFile);
-                    string errorMsg = "Silent exception logged \r\n:" + ex.Message + "\r\n\r\nStack Trace:\r\n" + ex.StackTrace + "\r\n\r\n";
-                    Program.WriteErrorLog(errorMsg);
-                };
-            }
-            else
-            {
-                PageMax++;
-            }
+            Document.NextPage();
         }
 
         [DllImport("user32.dll")]

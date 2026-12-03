@@ -502,6 +502,13 @@ namespace gInk.Properties {
         /// <summary>
         ///   Recherche une ressource localisée de type System.Drawing.Icon semblable à (Icône).
         /// </summary>
+        public static System.Drawing.Icon tray_logo {
+            get {
+                object obj = ResourceManager.GetObject("tray_logo", resourceCulture);
+                return ((System.Drawing.Icon)(obj));
+            }
+        }
+        
         public static System.Drawing.Icon icon_red {
             get {
                 object obj = ResourceManager.GetObject("icon_red", resourceCulture);

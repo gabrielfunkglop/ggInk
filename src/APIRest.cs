@@ -109,6 +109,13 @@ namespace gInk
             }
         }
 
+        /// <summary>The one answer to a request that needs inking mode while ppInk is not inking.</summary>
+        static void RejectNotInking(HttpListenerResponse resp, ref string ret)
+        {
+            resp.StatusCode = 409;
+            ret = "!!!!! Not in Inking mode";
+        }
+
         public static async Task HandleIncomingConnections()
         {
             Dictionary<string,string> ParseQuery(string query)
@@ -178,7 +185,7 @@ namespace gInk
                             }
                         }
                         if (resp.StatusCode == 200)
-                            ret = " { \"Started\" : " + ((Root.FormDisplay.Visible || Root.FormCollection.Visible)?"true":"false") + " }";
+                            ret = " { \"Started\" : " + (Root.Commands.IsInking?"true":"false") + " }";
                     }
 
 
@@ -190,11 +197,8 @@ namespace gInk
                         float f;
                         string ff = "";
 
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("P", out s) && int.TryParse(s, out i) && -1 <= i && i <= 9)
                         {
                             if (i == -1)
@@ -230,7 +234,7 @@ namespace gInk
                             {
                                 query.TryGetValue("F", out ff);
                                 if (ff == "false")
-                                { try { Root.PenAttr[i].ExtendedProperties.Remove(Root.FADING_PEN); } catch { }; }
+                                { Root.PenAttr[i].ExtendedProperties.Unset(Root.FADING_PEN);; }
                                 else if (ff == "true")
                                     Root.PenAttr[i].ExtendedProperties.Add(Root.FADING_PEN, Root.TimeBeforeFading);
                                 else if (float.TryParse(ff, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out f))
@@ -249,11 +253,7 @@ namespace gInk
                                         resp.StatusCode = 400;
                                     else if (ds == DashStyle.Custom)
                                     {
-                                        try
-                                        {
-                                            Root.PenAttr[i].ExtendedProperties.Remove(Root.DASHED_LINE_GUID);
-                                        }
-                                        catch { }
+                                        Root.PenAttr[i].ExtendedProperties.Unset(Root.DASHED_LINE_GUID);
                                     }
                                     else
                                         Root.PenAttr[i].ExtendedProperties.Add(Root.DASHED_LINE_GUID, ds);
@@ -268,8 +268,7 @@ namespace gInk
                                 Root.SelectPen((i+1)%Root.MaxPenCount);
                                 Root.SelectPen(i);
                             }
-                            Root.FormCollection.btPen[i].BackgroundImage = Root.FormCollection.buildPenIcon(Root.PenAttr[i].Color, Root.PenAttr[i].Transparency, i == Root.CurrentPen,
-                                                                                                            Root.PenAttr[i].ExtendedProperties.Contains(Root.FADING_PEN), Root.LineStyleToString(Root.PenAttr[i].ExtendedProperties));
+                            Root.FormCollection.RefreshPenIcon(i);
                             Root.UponButtonsUpdate |= 0x2;
                         }
                         else
@@ -306,11 +305,8 @@ namespace gInk
                         float f;
                         string ff = "";
 
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("P", out s) && int.TryParse(s, out i) && -1 <= i && i <= 9)
                         {
                             if (i == -1)
@@ -323,8 +319,7 @@ namespace gInk
                             {
                                 Root.SelectPen(Root.CurrentPen);
                             }
-                            Root.FormCollection.btPen[i].BackgroundImage = Root.FormCollection.buildPenIcon(Root.PenAttr[i].Color, Root.PenAttr[i].Transparency, i == Root.CurrentPen,
-                                                                                                            Root.PenAttr[i].ExtendedProperties.Contains(Root.FADING_PEN), Root.LineStyleToString(Root.PenAttr[i].ExtendedProperties));
+                            Root.FormCollection.RefreshPenIcon(i);
                             Root.UponButtonsUpdate |= 0x2;
                         }
                         else
@@ -357,11 +352,8 @@ namespace gInk
                         string s;
                         int i = -1;
 
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("P", out s) && int.TryParse(s, out i) && -1 <= i && i <= 9)
                         {
                             if (i == -1)
@@ -385,11 +377,8 @@ namespace gInk
                     {
                         string s;
                         int i = 0;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("P", out s) && int.TryParse(s, out i) && 0 <= i && i <= 9)
                         {
                             Root.SelectPen(i);
@@ -412,11 +401,8 @@ namespace gInk
                         int i = 0, f = 0, a = 0;
                         int w = -1, h = -1;
                         double dist = -1;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("T", out s) && int.TryParse(s, out i))
                         {
                             if (i==-4 || i == -3 || i == -2 || i == -1)
@@ -454,7 +440,7 @@ namespace gInk
                                     if (s.Contains('/'))
                                         s = Root.FormCollection.ClipartsDlg.LoadImage(s);
                                     Root.ImageStamp = Root.FormCollection.ClipartsDlg.getClipArtData(s);
-                                    Root.FormCollection.RotatingOnLine = Path.GetFileName(Root.ImageStamp.ImageStamp).StartsWith("~"); //
+                                    Root.FormCollection.Pattern.RotatingOnLine = Path.GetFileName(Root.ImageStamp.ImageStamp).StartsWith("~"); //
 
                                     Root.ImageStamp.Filling = f;
                                     if (w > 0)
@@ -474,9 +460,8 @@ namespace gInk
                                 }
                                 else
                                 {
-                                    Root.FormCollection.MouseTimeDown = DateTime.FromBinary(0);
                                     Root.FormCollection.ClipartsDlg.SetFillingOrPattern(i == Tools.PatternLine, f);
-                                    Root.FormCollection.btTool_Click(Root.FormCollection.btClipArt, null);
+                                    Root.Commands.ToolButton("ClipArt", longPress: true);
                                 }
                             bool b = false;
                             foreach (int j in Tools.All)
@@ -548,11 +533,8 @@ namespace gInk
                     {
                         string s;
                         int i;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("D", out s) && int.TryParse(s, out i))
                         {
                             Root.FormCollection.PenWidth_Change(i);
@@ -570,11 +552,8 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/SetTagNumber")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("V", out s))
                         {
                             Root.FormCollection.SetTagNumber(s);
@@ -589,11 +568,8 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/Magnet")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("M", out s))
                         {
                             s = s.ToLower();
@@ -617,11 +593,8 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/VisibleInk")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("V", out s))
                         {
                             s = s.ToLower();
@@ -643,11 +616,8 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/Fold")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("F", out s))
                         {
                             s = s.ToLower();
@@ -669,20 +639,16 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/LoadStrokes")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("F", out s))
                         {
                             if (s == "-")
                             {
-                                Root.FormCollection.MouseTimeDown = DateTime.FromBinary(0);
-                                Root.FormCollection.btLoad_Click(Root.FormCollection.btLoad, null);
+                                Root.Commands.LoadStrokes(longPress: true);
                                 ret = "{ \"OK\": true }";
                             }
-                            try
+                            else try
                             {
                                 Root.FormCollection.LoadStrokes(s);
                                 ret = "{ \"OK\": true }";
@@ -705,17 +671,13 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/SaveStrokes")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("F", out s))
                         {
                             if (s == "-")
                             {
-                                Root.FormCollection.MouseTimeDown = DateTime.FromBinary(0);
-                                Root.FormCollection.btSave_Click(Root.FormCollection.btSave, null);
+                                Root.Commands.SaveStrokes(longPress: true);
                                 ret = "{ \"OK\": true }";
                             }
                             else
@@ -736,14 +698,11 @@ namespace gInk
                     {
                         string s;
                         //int i = 0;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        bool chooseBoard = false;
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("B", out s))
                         {
-                            Root.FormCollection.MouseTimeDown = DateTime.Now;
                             s = s.ToLower();
                             if (s == "tr")//Transparent
                                 Root.BoardSelected = 0;
@@ -754,16 +713,14 @@ namespace gInk
                             else if (s == "bk")//Black
                                 Root.BoardSelected = 3;
                             else if (s == "me")//Menu
-                                Root.FormCollection.MouseTimeDown = DateTime.FromBinary(0);
+                                chooseBoard = true;
                             else
                                 resp.StatusCode = 400;
                         }
-                        else
-                            Root.FormCollection.MouseTimeDown = DateTime.Now;
 
                         if (resp.StatusCode == 200)
                         {
-                            Root.FormCollection.btClear_Click(Root.FormCollection.btClear, null);
+                            Root.Commands.Clear(longPress: chooseBoard);
                             ret = "{ \"OK\": true }";
                         }
                         else if(resp.StatusCode == 400)
@@ -776,11 +733,8 @@ namespace gInk
                         string s;
                         double d=1.0;
                         //int i = 0;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("K", out s) && double.TryParse(s.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out d))
                         {
                             Root.FormCollection.ModifyStrokesSelection(); // true, ref Root.FormCollection.InprogressSelection, Root.FormCollection.StrokesSelection);
@@ -826,11 +780,8 @@ namespace gInk
                         string s;
                         double d = 1.0;
                         //int i = 0;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("A", out s) && double.TryParse(s.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out d))
                         {
                             Root.FormCollection.ModifyStrokesSelection(); // true, ref Root.FormCollection.InprogressSelection, Root.FormCollection.StrokesSelection);
@@ -875,11 +826,8 @@ namespace gInk
                     {
                         string s;
                         //int i = 0;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("Z", out s))
                         {
                             s = s.ToLower();
@@ -898,7 +846,7 @@ namespace gInk
 
                         if (resp.StatusCode == 200)
                         {
-                            if (Root.FormCollection.ZoomCaptured || Root.FormCollection.ZoomCaptured)
+                            if (Root.FormCollection.ZoomCapturing || Root.FormCollection.ZoomCaptured)
                                 s = "Capt";
                             else if (Root.FormCollection.ZoomForm.Visible)
                                 s = "Dyn";
@@ -918,11 +866,8 @@ namespace gInk
                         string s="";
                         bool c = false;
                         bool l = false;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         if (query.Keys.Contains("C"))
                         {
                             c = true;
@@ -959,11 +904,8 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/Snapshot")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("A", out s))
                         {
                             s = s.ToLower();
@@ -997,11 +939,8 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/ArrowCursor")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("A", out s))
                         {
                             s = s.ToLower();
@@ -1024,11 +963,8 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/PickupColor")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("P", out s))
                         {
                             s = s.ToLower();
@@ -1050,20 +986,17 @@ namespace gInk
                     else if (req.Url.AbsolutePath == "/ChangePage")
                     {
                         string s;
-                        if (!(Root.FormDisplay.Visible || Root.FormCollection.Visible))
-                        {
-                            resp.StatusCode = 409;
-                            ret = "!!!!! Not in Inking mode";
-                        }
+                        if (!Root.Commands.IsInking)
+                            RejectNotInking(resp, ref ret);
                         else if (query.TryGetValue("N", out s))
                         {
                             int delta_page;
                             if (int.TryParse(s, out delta_page) && Math.Abs(delta_page) <= 1)
                             {
                                 if (delta_page == -1)
-                                    Root.FormCollection.btPagePrev_Click(null, null);
+                                    Root.Commands.PagePrevious();
                                 else if (delta_page == 1)
-                                    Root.FormCollection.btPageNext_Click(null, null);
+                                    Root.Commands.PageNext();
                                 // else 0 : do nothing just to get current page number
                             }
                             else if (query.Count==0)

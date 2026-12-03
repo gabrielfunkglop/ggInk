@@ -170,7 +170,7 @@ namespace gInk
                     {
                         IsTopmost = true,
                         IsVisible = true,
-                        Title = "ppInk DX"
+                        Title = "ggInk DX"
                     };
                     DXwindow.Create();
                     DXwindow.PlaceAbove(this.Handle);
@@ -279,6 +279,50 @@ namespace gInk
             DrawButtons(gCanvus, redrawbuttons, exiting);
         }
 
+        /// <summary>
+        /// Gives a captured toolbar panel image rounded, anti-aliased corners (pixels outside become transparent)
+        /// and a faint 1px outline, so the dark toolbar reads as a floating card on any background.
+        /// </summary>
+        public static void RoundPanelImage(Bitmap bmp, int w, int h)
+        {
+            w = Math.Min(w, bmp.Width); h = Math.Min(h, bmp.Height);
+            int r = (int)Math.Min(14, Math.Min(w, h) * 0.22);
+            if (r < 2) return;
+            System.Drawing.Imaging.BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadWrite,
+                                                                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                byte[] row = new byte[r * 4];
+                for (int y = 0; y < h; y++)
+                {
+                    float cy;
+                    if (y < r) cy = r - 0.5f - y; else if (y >= h - r) cy = y - (h - r - 0.5f); else continue;
+                    for (int side = 0; side < 2; side++)
+                    {
+                        int x0 = side == 0 ? 0 : w - r;
+                        IntPtr ptr = bd.Scan0 + y * bd.Stride + x0 * 4;
+                        System.Runtime.InteropServices.Marshal.Copy(ptr, row, 0, r * 4);
+                        for (int i = 0; i < r; i++)
+                        {
+                            float cx = side == 0 ? r - 0.5f - i : i + 0.5f;
+                            float d = (float)Math.Sqrt(cx * cx + cy * cy);
+                            float cover = Math.Max(0f, Math.Min(1f, r - d + 0.5f));
+                            if (cover < 1f) row[i * 4 + 3] = (byte)(row[i * 4 + 3] * cover);
+                        }
+                        System.Runtime.InteropServices.Marshal.Copy(row, 0, ptr, r * 4);
+                    }
+                }
+            }
+            finally { bmp.UnlockBits(bd); }
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (Pen p = new Pen(Color.FromArgb(46, 255, 255, 255), 1f))
+            using (System.Drawing.Drawing2D.GraphicsPath gp = Theme.RoundRect(new RectangleF(0.5f, 0.5f, w - 1f, h - 1f), r - 0.5f))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.DrawPath(p, gp);
+            }
+        }
+
         public void DrawButtons(Graphics g, bool redrawbuttons=true, bool exiting = false)
 		{
 			if (Root.AlwaysHideToolbar)
@@ -300,7 +344,10 @@ namespace gInk
 				drawwidth = gpbl + fullwidth - left;
 
             if (redrawbuttons && Root.FormCollection.gpButtons.Width>0 && Root.FormCollection.gpButtons.Height>0)
+            {
                 Root.FormCollection.gpButtons.DrawToBitmap(gpButtonsImage, new Rectangle(0, 0, Root.FormCollection.gpButtonsWidth, Root.FormCollection.gpButtonsHeight));
+                RoundPanelImage(gpButtonsImage, Root.FormCollection.gpButtonsWidth, Root.FormCollection.gpButtonsHeight);
+            }
 
             if (exiting)
 			{
@@ -327,7 +374,10 @@ namespace gInk
 				left = Root.FormCollection.gpPenWidth.Left;
 				width = Root.FormCollection.gpPenWidth.Width;
 				if (redrawbuttons)
+				{
 					Root.FormCollection.gpPenWidth.DrawToBitmap(gpPenWidthImage, new Rectangle(0, 0, width, height));
+					RoundPanelImage(gpPenWidthImage, width, height);
+				}
 
                 g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                 g.FillRectangle(TransparentBrush, left, top, width, height);
@@ -341,7 +391,10 @@ namespace gInk
                 left = Root.FormCollection.gpSubTools.Left;
                 width = Root.FormCollection.gpSubTools.Width;
                 if (redrawbuttons)
+                {
                     Root.FormCollection.gpSubTools.DrawToBitmap(gpSubToolsImage, new Rectangle(0, 0, width, height));
+                    RoundPanelImage(gpSubToolsImage, width, height);
+                }
 
                 g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                 g.FillRectangle(TransparentBrush, left, top, width, height);
@@ -441,10 +494,10 @@ namespace gInk
                         rect.Height = pt.Y;
                         g.DrawRectangle(Root.SelectionFramePen, rect);
                     }
-                    if (st.ExtendedProperties.Contains(Root.ISHIDDEN_GUID))
+                    if (st.Info().IsHidden)
                         continue;
                     //else //Should not be drawn as a stroke : for the moment only filled values.
-                    if (st.ExtendedProperties.Contains(Root.ISFILLEDOUTSIDE_GUID))
+                    if (st.Info().IsFilledOutside)
                     {
                         SolidBrush bru = new SolidBrush(Color.FromArgb(255 - st.DrawingAttributes.Transparency, st.DrawingAttributes.Color));
                         try
@@ -458,14 +511,14 @@ namespace gInk
                         }
                         catch { }
                     }
-                    else if (st.ExtendedProperties.Contains(Root.ISFILLEDCOLOR_GUID) || st.ExtendedProperties.Contains(Root.ISFILLEDWHITE_GUID) || st.ExtendedProperties.Contains(Root.ISFILLEDBLACK_GUID) )
+                    else if (st.Info().IsFilledColor || st.Info().IsFilledWhite || st.Info().IsFilledBlack )
                     {
                         SolidBrush bru;
-                        if (st.ExtendedProperties.Contains(Root.ISFILLEDCOLOR_GUID))
+                        if (st.Info().IsFilledColor)
                             bru = new SolidBrush(Color.FromArgb(255 - st.DrawingAttributes.Transparency, st.DrawingAttributes.Color));
-                        else if (st.ExtendedProperties.Contains(Root.ISFILLEDWHITE_GUID))
+                        else if (st.Info().IsFilledWhite)
                             bru = new SolidBrush(Color.White);
-                        else if (st.ExtendedProperties.Contains(Root.ISFILLEDBLACK_GUID))
+                        else if (st.Info().IsFilledBlack)
                             bru = new SolidBrush(Color.Black);
                         else
                             continue;
@@ -489,33 +542,33 @@ namespace gInk
                         }
 
                     }
-                    if (st.ExtendedProperties.Contains(Root.ARROWSTART_GUID))
+                    if (st.Info().HasArrowStart)
                     {
-                        Point pt = new Point((int)st.ExtendedProperties[Root.ARROWSTART_X_GUID].Data, (int)st.ExtendedProperties[Root.ARROWSTART_Y_GUID].Data);
-                        Bitmap b = Root.FormCollection.StoredArrowImages[(int)st.ExtendedProperties[Root.ARROWSTART_GUID].Data];
+                        Point pt = new Point(st.Info().ArrowStartX, st.Info().ArrowStartY);
+                        Bitmap b = Root.FormCollection.StoredArrowImages[st.Info().ArrowStartIndex];
                         pt.Offset(-b.Width/2, -b.Height / 2);
                         g.DrawImage(b, new Rectangle(pt.X, pt.Y, b.Width, b.Height));
                     }
-                    if (st.ExtendedProperties.Contains(Root.ARROWEND_GUID))
+                    if (st.Info().HasArrowEnd)
                     {
                         Point pt;
-                        if ((int)st.ExtendedProperties[Root.ARROWEND_X_GUID].Data != Int32.MinValue)
-                            pt = new Point((int)st.ExtendedProperties[Root.ARROWEND_X_GUID].Data, (int)st.ExtendedProperties[Root.ARROWEND_Y_GUID].Data);
+                        if (st.Info().ArrowEndX != Int32.MinValue)
+                            pt = new Point(st.Info().ArrowEndX, st.Info().ArrowEndY);
                         else
-                            pt = new Point((int)st.ExtendedProperties[Root.ARROWSTART_X_GUID].Data, (int)st.ExtendedProperties[Root.ARROWSTART_Y_GUID].Data);                                           
-                        Bitmap b = Root.FormCollection.StoredArrowImages[(int)st.ExtendedProperties[Root.ARROWEND_GUID].Data];
+                            pt = new Point(st.Info().ArrowStartX, st.Info().ArrowStartY);                                           
+                        Bitmap b = Root.FormCollection.StoredArrowImages[st.Info().ArrowEndIndex];
                         pt.Offset(-b.Width / 2, -b.Height / 2);
                         g.DrawImage(b, new Rectangle(pt.X, pt.Y, b.Width, b.Height));
                     }
-                    if (st.ExtendedProperties.Contains(Root.IMAGE_GUID))
+                    if (st.Info().HasImage)
                     {
-                        //Image img = Root.FormCollection.ClipartsDlg.Images.Images[(int)(st.ExtendedProperties[Root.IMAGE_GUID].Data)];
+                        //Image img = Root.FormCollection.ClipartsDlg.Images.Images[(int)st.Info().ImageFile];
                         Image img;
-                        if(st.ExtendedProperties.Contains(Root.ANIMATIONFRAMEIMG_GUID))
+                        if(st.Info().HasAnimationFrame)
                         {
                             try
                             {
-                                AnimationStructure ani = Root.FormCollection.Animations[(int)(st.ExtendedProperties[Root.ANIMATIONFRAMEIMG_GUID].Data)];
+                                AnimationStructure ani = Root.FormCollection.Animations[st.Info().AnimationFrame];
                                 if (ani.DeleteRequested)
                                 {
                                     Root.FormCollection.IC.Ink.DeleteStroke(st);
@@ -532,22 +585,22 @@ namespace gInk
                         else
                             try
                             {
-                                img = Root.FormCollection.ClipartsDlg.Originals[(string)(st.ExtendedProperties[Root.IMAGE_GUID].Data)];
+                                img = Root.FormCollection.ClipartsDlg.Originals[st.Info().ImageFile];
                             }
                             catch
                             {
                                 img = gInk.Properties.Resources.unknown;
                             }
                         // I came back to this solution of using IMAGE_?_GUID in order to have a more accurate position and therefore prevent blurry image
-                        int X = (int)(double)(st.ExtendedProperties[Root.IMAGE_X_GUID].Data);
-                        int Y = (int)(double)(st.ExtendedProperties[Root.IMAGE_Y_GUID].Data);
-                        int W = (int)(double)(st.ExtendedProperties[Root.IMAGE_W_GUID].Data);
-                        int H = (int)(double)(st.ExtendedProperties[Root.IMAGE_H_GUID].Data);
-                        bool ImageOnLine = st.ExtendedProperties.Contains(Root.IMAGE_ON_LINE_GUID);
-                        if (st.ExtendedProperties.Contains(Root.LISTOFPOINTS_GUID))
+                        int X = (int)st.Info().ImageX;
+                        int Y = (int)st.Info().ImageY;
+                        int W = (int)st.Info().ImageW;
+                        int H = (int)st.Info().ImageH;
+                        bool ImageOnLine = st.Info().IsImageOnLine;
+                        if (st.Info().HasPointList)
                         {
-                            Double Rotation = st.ExtendedProperties.Contains(Root.ROTATION_GUID) ? (double)st.ExtendedProperties[Root.ROTATION_GUID].Data : 0;
-                            List<Point> pts = Root.FormCollection.StoredPatternPoints[(int)(st.ExtendedProperties[Root.LISTOFPOINTS_GUID].Data)];
+                            Double Rotation = st.Info().HasRotation ? st.Info().Rotation : 0;
+                            List<Point> pts = Root.FormCollection.StoredPatternPoints[st.Info().PointListIndex];
                             Point PrevPoint = new Point(Int32.MinValue, Int32.MinValue);
                             foreach (Point pt in pts)
                             {                                
@@ -573,9 +626,9 @@ namespace gInk
                         }
                         else
                         {
-                            if (st.ExtendedProperties.Contains(Root.ROTATION_GUID))
+                            if (st.Info().HasRotation)
                             {
-                                Double Rotation = (double)st.ExtendedProperties[Root.ROTATION_GUID].Data;
+                                Double Rotation = st.Info().Rotation;
                                 g.TranslateTransform(X, Y);
                                 g.RotateTransform((float)Rotation);
                                 g.TranslateTransform(-X, -Y);
@@ -585,28 +638,28 @@ namespace gInk
                         }
                     }
                     /*else */
-                    if (st.ExtendedProperties.Contains(Root.ISSTROKE_GUID))
+                    if (st.Info().IsStroke)
                         DrawOneStroke(g, st, null);
 
-                    if (st.ExtendedProperties.Contains(Root.TEXT_GUID))
+                    if (st.Info().HasText)
                     {
-                        Point pt = new Point((int)(double)st.ExtendedProperties[Root.TEXTX_GUID].Data, (int)(double)st.ExtendedProperties[Root.TEXTY_GUID].Data);
+                        Point pt = new Point((int)st.Info().TextX, (int)st.Info().TextY);
                         Root.FormCollection.IC.Renderer.InkSpaceToPixel(gOneStrokeCanvus, ref pt);
                         System.Drawing.StringFormat stf = new System.Drawing.StringFormat(System.Drawing.StringFormatFlags.NoClip);
-                        stf.Alignment = (System.Drawing.StringAlignment)(st.ExtendedProperties[Root.TEXTHALIGN_GUID].Data);
-                        stf.LineAlignment = (System.Drawing.StringAlignment)(st.ExtendedProperties[Root.TEXTVALIGN_GUID].Data);
+                        stf.Alignment = st.Info().TextHAlign;
+                        stf.LineAlignment = st.Info().TextVAlign;
                         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                        if (st.ExtendedProperties.Contains(Root.ROTATION_GUID))
+                        if (st.Info().HasRotation)
                         {
-                            Double Rotation = (double)st.ExtendedProperties[Root.ROTATION_GUID].Data;
+                            Double Rotation = st.Info().Rotation;
                             int W = 0, H = 0;
                             g.TranslateTransform(pt.X + W / 2, pt.Y + H / 2);
                             g.RotateTransform((float)Rotation);
                             g.TranslateTransform(-pt.X - W / 2, -pt.Y - H / 2);
                         }
-                        g.DrawString((string)(st.ExtendedProperties[Root.TEXT_GUID].Data),
-                                     new Font((string)st.ExtendedProperties[Root.TEXTFONT_GUID].Data, (float)(double)st.ExtendedProperties[Root.TEXTFONTSIZE_GUID].Data,
-                                        (System.Drawing.FontStyle)(int)st.ExtendedProperties[Root.TEXTFONTSTYLE_GUID].Data),
+                        g.DrawString(st.Info().Text,
+                                     new Font(st.Info().TextFont, (float)st.Info().TextFontSize,
+                                        (System.Drawing.FontStyle)(int)st.Info().TextFontStyle),
                                      new SolidBrush(Color.FromArgb(255 - st.DrawingAttributes.Transparency, st.DrawingAttributes.Color)), pt.X, pt.Y, stf);
                         g.ResetTransform();
                     }
@@ -627,12 +680,12 @@ namespace gInk
                 //foreach (Stroke st in Root.FormCollection.IC.Ink.Strokes)
                 foreach (Stroke st in Ink2.Strokes)
                 {
-                    if (IgnoreBackground && st.ExtendedProperties.Contains(Root.ISBACKGROUND_GUID))
+                    if (IgnoreBackground && st.Info().IsBackground)
                         continue;
-                    if (st.ExtendedProperties.Contains(Root.ISHIDDEN_GUID))
+                    if (st.Info().IsHidden)
                         continue;
                     //else //Should not be drawn as a stroke : for the moment only filled values.
-                    if (st.ExtendedProperties.Contains(Root.ISFILLEDOUTSIDE_GUID))
+                    if (st.Info().IsFilledOutside)
                     {
                         SolidBrush bru = new SolidBrush(Color.FromArgb(255 - st.DrawingAttributes.Transparency, st.DrawingAttributes.Color));
                         try
@@ -646,14 +699,14 @@ namespace gInk
                         }
                         catch { }
                     }
-                    else if (st.ExtendedProperties.Contains(Root.ISFILLEDCOLOR_GUID) || st.ExtendedProperties.Contains(Root.ISFILLEDWHITE_GUID) || st.ExtendedProperties.Contains(Root.ISFILLEDBLACK_GUID))
+                    else if (st.Info().IsFilledColor || st.Info().IsFilledWhite || st.Info().IsFilledBlack)
                     {
                         SolidBrush bru;
-                        if (st.ExtendedProperties.Contains(Root.ISFILLEDCOLOR_GUID))
+                        if (st.Info().IsFilledColor)
                             bru = new SolidBrush(Color.FromArgb(255 - st.DrawingAttributes.Transparency, st.DrawingAttributes.Color));
-                        else if (st.ExtendedProperties.Contains(Root.ISFILLEDWHITE_GUID))
+                        else if (st.Info().IsFilledWhite)
                             bru = new SolidBrush(Color.White);
-                        else if (st.ExtendedProperties.Contains(Root.ISFILLEDBLACK_GUID))
+                        else if (st.Info().IsFilledBlack)
                             bru = new SolidBrush(Color.Black);
                         else
                             continue;
@@ -678,15 +731,15 @@ namespace gInk
 
                     }
                     /*else */
-                    if (st.ExtendedProperties.Contains(Root.IMAGE_GUID))
+                    if (st.Info().HasImage)
                     {
-                        //Image img = Root.FormCollection.ClipartsDlg.Images.Images[(int)(st.ExtendedProperties[Root.IMAGE_GUID].Data)];
+                        //Image img = Root.FormCollection.ClipartsDlg.Images.Images[(int)st.Info().ImageFile];
                         Image img;
-                        if (st.ExtendedProperties.Contains(Root.ANIMATIONFRAMEIMG_GUID))
+                        if (st.Info().HasAnimationFrame)
                         {
                             try
                             {
-                                AnimationStructure ani = Root.FormCollection.Animations[(int)(st.ExtendedProperties[Root.ANIMATIONFRAMEIMG_GUID].Data)];
+                                AnimationStructure ani = Root.FormCollection.Animations[st.Info().AnimationFrame];
                                 if (ani.DeleteRequested)
                                 {
                                     Root.FormCollection.IC.Ink.DeleteStroke(st);
@@ -703,21 +756,21 @@ namespace gInk
                         else
                             try
                             {
-                                img = Root.FormCollection.ClipartsDlg.Originals[(string)(st.ExtendedProperties[Root.IMAGE_GUID].Data)];
+                                img = Root.FormCollection.ClipartsDlg.Originals[st.Info().ImageFile];
                             }
                             catch
                             {
                                 img = gInk.Properties.Resources.unknown;
                             }
                         // I came back to this solution of using IMAGE_?_GUID in order to have a more accurate position and therefore prevent blurry image
-                        int X = (int)(double)(st.ExtendedProperties[Root.IMAGE_X_GUID].Data);
-                        int Y = (int)(double)(st.ExtendedProperties[Root.IMAGE_Y_GUID].Data);
-                        int W = (int)(double)(st.ExtendedProperties[Root.IMAGE_W_GUID].Data);
-                        int H = (int)(double)(st.ExtendedProperties[Root.IMAGE_H_GUID].Data);
-                        if (st.ExtendedProperties.Contains(Root.LISTOFPOINTS_GUID))
+                        int X = (int)st.Info().ImageX;
+                        int Y = (int)st.Info().ImageY;
+                        int W = (int)st.Info().ImageW;
+                        int H = (int)st.Info().ImageH;
+                        if (st.Info().HasPointList)
                         {
-                            Double Rotation = st.ExtendedProperties.Contains(Root.ROTATION_GUID)?(double)st.ExtendedProperties[Root.ROTATION_GUID].Data:0;
-                            List<Point> pts = Root.FormCollection.StoredPatternPoints[(int)(st.ExtendedProperties[Root.LISTOFPOINTS_GUID].Data)];
+                            Double Rotation = st.Info().HasRotation?st.Info().Rotation:0;
+                            List<Point> pts = Root.FormCollection.StoredPatternPoints[st.Info().PointListIndex];
                             foreach (Point pt in pts)
                             {
                                 if(Rotation!=0)
@@ -732,9 +785,9 @@ namespace gInk
                         }
                         else
                         {
-                            if (st.ExtendedProperties.Contains(Root.ROTATION_GUID))
+                            if (st.Info().HasRotation)
                             {
-                                Double Rotation = (double)st.ExtendedProperties[Root.ROTATION_GUID].Data;
+                                Double Rotation = st.Info().Rotation;
                                 g.TranslateTransform(X, Y);
                                 g.RotateTransform((float)Rotation);
                                 g.TranslateTransform(-X, -Y);
@@ -744,29 +797,29 @@ namespace gInk
                         }
                     }
                     /*else */
-                    if (st.ExtendedProperties.Contains(Root.ISSTROKE_GUID))
+                    if (st.Info().IsStroke)
                         DrawOneStroke(g, st, null, bmp);
                         //Root.FormCollection.IC.Renderer.Draw(bmp, st);
 
-                    if (st.ExtendedProperties.Contains(Root.TEXT_GUID))
+                    if (st.Info().HasText)
                     {
-                        Point pt = new Point((int)(double)st.ExtendedProperties[Root.TEXTX_GUID].Data, (int)(double)st.ExtendedProperties[Root.TEXTY_GUID].Data);
+                        Point pt = new Point((int)st.Info().TextX, (int)st.Info().TextY);
                         Root.FormCollection.IC.Renderer.InkSpaceToPixel(gOneStrokeCanvus, ref pt);
                         System.Drawing.StringFormat stf = new System.Drawing.StringFormat(System.Drawing.StringFormatFlags.NoClip);
-                        stf.Alignment = (System.Drawing.StringAlignment)(st.ExtendedProperties[Root.TEXTHALIGN_GUID].Data);
-                        stf.LineAlignment = (System.Drawing.StringAlignment)(st.ExtendedProperties[Root.TEXTVALIGN_GUID].Data);
+                        stf.Alignment = st.Info().TextHAlign;
+                        stf.LineAlignment = st.Info().TextVAlign;
                         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                        if (st.ExtendedProperties.Contains(Root.ROTATION_GUID))
+                        if (st.Info().HasRotation)
                         {
-                            Double Rotation = (double)st.ExtendedProperties[Root.ROTATION_GUID].Data;
+                            Double Rotation = st.Info().Rotation;
                             int W = 0, H = 0;
                             g.TranslateTransform(pt.X + W / 2, pt.Y + H / 2);
                             g.RotateTransform((float)Rotation);
                             g.TranslateTransform(-pt.X - W / 2, -pt.Y - H / 2);
                         }
-                        g.DrawString((string)(st.ExtendedProperties[Root.TEXT_GUID].Data),
-                                     new Font((string)st.ExtendedProperties[Root.TEXTFONT_GUID].Data, (float)(double)st.ExtendedProperties[Root.TEXTFONTSIZE_GUID].Data,
-                                        (System.Drawing.FontStyle)(int)st.ExtendedProperties[Root.TEXTFONTSTYLE_GUID].Data),
+                        g.DrawString(st.Info().Text,
+                                     new Font(st.Info().TextFont, (float)st.Info().TextFontSize,
+                                        (System.Drawing.FontStyle)(int)st.Info().TextFontStyle),
                                      new SolidBrush(Color.FromArgb(255 - st.DrawingAttributes.Transparency, st.DrawingAttributes.Color)), pt.X, pt.Y, stf);
                         g.ResetTransform();
                     }
@@ -1026,33 +1079,26 @@ namespace gInk
                 if (Root.FormCollection.ZoomCapturing)
                     DrawRectOnGraphic(g, CursorX0, CursorY0, CursorX, CursorY, da, ds);
                 //DrawRectOnGraphic(g, CursorX0, CursorY0, CursorX, CursorY,Root.FormCollection.IC.Ink.Strokes[Root.FormCollection.IC.Ink.Strokes.Count-1].DrawingAttributes);
-                else if ((Root.ToolSelected == Tools.Line) || (Root.ToolSelected == Tools.Poly))
+                else if (Root.ToolSelected == Tools.Poly)      // a polyline segment previews as a line
                     DrawLineOnGraphic(g, CursorX0, CursorY0, CursorX, CursorY, da, ds);
-                else if ((Root.ToolSelected == Tools.Rect) || (Root.ToolSelected == Tools.ClipArt) || (Root.ToolSelected == Tools.PatternLine && Root.FormCollection.PatternLineSteps == 0))
-                    if ((Root.FormCollection.CurrentMouseButton == MouseButtons.Right) || ((int)(Root.FormCollection.CurrentMouseButton) == 2))
-                        DrawRectOnGraphic(g, 2 * CursorX0 - CursorX, 2 * CursorY0 - CursorY, CursorX, CursorY, da, ds);
-                    else
-                        DrawRectOnGraphic(g, CursorX0, CursorY0, CursorX, CursorY, da, ds);
-                else if (Root.ToolSelected == Tools.PatternLine && Root.FormCollection.PatternLineSteps == 1)
+                else if (ShapeTool.For(Root.ToolSelected) != null)   // line, rectangle, oval, arrows
+                    ShapeTool.For(Root.ToolSelected).Preview(this, g, Root.ToolSelected, CursorX0, CursorY0, CursorX, CursorY,
+                                                             ShapeTool.IsAlternateButton(Root.FormCollection.CurrentMouseButton), da, ds);
+                else if ((Root.ToolSelected == Tools.ClipArt) || (Root.ToolSelected == Tools.PatternLine && Root.FormCollection.Pattern.Step == 0))
+                {   // clip-art frame previews like a rectangle
+                    ShapeSpan s = new RectShape().Span(Tools.Rect, CursorX0, CursorY0, CursorX, CursorY, ShapeTool.IsAlternateButton(Root.FormCollection.CurrentMouseButton));
+                    DrawRectOnGraphic(g, s.X0, s.Y0, s.X1, s.Y1, da, ds);
+                }
+                else if (Root.ToolSelected == Tools.PatternLine && Root.FormCollection.Pattern.Step == 1)
                 {
                     bool m = (Root.FormCollection.CurrentMouseButton == MouseButtons.Right) || ((int)(Root.FormCollection.CurrentMouseButton) == 2);
                     List<Point> pts = new List<Point>();
                     pts.Add(new Point() { X = CursorX0 - (m ? (Root.ImageStamp.X / 2) : 0), Y = CursorY0 - (m ? (Root.ImageStamp.Y / 2) : 0) });
                     pts.Add(new Point() { X = CursorX - (m ? (Root.ImageStamp.X / 2) : 0), Y = CursorY - (m ? (Root.ImageStamp.Y / 2) : 0) });
-                    DrawImagesOnGraphic(g, pts, Root.FormCollection.PatternImage, Root.ImageStamp.X, Root.ImageStamp.Y,OnLine: Root.FormCollection.RotatingOnLine);
+                    DrawImagesOnGraphic(g, pts, Root.FormCollection.Pattern.Image, Root.ImageStamp.X, Root.ImageStamp.Y,OnLine: Root.FormCollection.Pattern.RotatingOnLine);
                 }
-                else if (Root.ToolSelected == Tools.PatternLine && Root.FormCollection.PatternLineSteps == 2)
-                    DrawImagesOnGraphic(g, Root.FormCollection.PatternPoints,Root.FormCollection.PatternImage, Root.ImageStamp.X, Root.ImageStamp.Y,OnLine: Root.FormCollection.RotatingOnLine);
-                else if (Root.ToolSelected == Tools.Oval)
-                    if ((Root.FormCollection.CurrentMouseButton == MouseButtons.Right) || ((int)(Root.FormCollection.CurrentMouseButton) == 2))
-                        DrawEllipseOnGraphic(g, CursorX0, CursorY0, CursorX, CursorY, da, ds);
-                    else
-                        DrawEllipseOnGraphic(g, (CursorX0 + CursorX) / 2, (CursorY0 + CursorY) / 2, CursorX, CursorY, da, ds);
-                else if ((Root.ToolSelected == Tools.StartArrow) || (Root.ToolSelected == Tools.EndArrow))
-                    if ((Root.ToolSelected == Tools.StartArrow) ^ ((Root.FormCollection.CurrentMouseButton == MouseButtons.Right) || ((int)(Root.FormCollection.CurrentMouseButton) == 2)))
-                        DrawArrowOnGraphic(g, CursorX, CursorY, CursorX0, CursorY0, da, ds);
-                    else
-                        DrawArrowOnGraphic(g, CursorX0, CursorY0, CursorX, CursorY, da, ds);
+                else if (Root.ToolSelected == Tools.PatternLine && Root.FormCollection.Pattern.Step == 2)
+                    DrawImagesOnGraphic(g, Root.FormCollection.Pattern.Points,Root.FormCollection.Pattern.Image, Root.ImageStamp.X, Root.ImageStamp.Y,OnLine: Root.FormCollection.Pattern.RotatingOnLine);
             }
         }
 
@@ -1147,7 +1193,7 @@ namespace gInk
             {
                 BitBlt(OutcanvusDc, 0, 0, this.Width, this.Height, canvusDc, 0, 0, 0x00CC0020);
                 if (Root.LassoMode && Root.FormCollection.IC.Ink.Strokes.Count>0 
-                    && Root.FormCollection.IC.Ink.Strokes[Root.FormCollection.IC.Ink.Strokes.Count - 1].ExtendedProperties.Contains(Root.ISLASSO_GUID))
+                    && Root.FormCollection.IC.Ink.Strokes[Root.FormCollection.IC.Ink.Strokes.Count - 1].Info().IsLasso)
                 {
                     Stroke stroke = Root.FormCollection.IC.Ink.Strokes[Root.FormCollection.IC.Ink.Strokes.Count - 1];
                     Point[] pts = stroke.GetPoints();

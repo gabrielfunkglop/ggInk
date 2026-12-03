@@ -52,6 +52,16 @@ git checkout -- src/BuildTimestamp.cs
 - The PreBuildEvent rewrites the tracked `src/BuildTimestamp.cs` on every build — revert it, don't commit it.
 - Note: in `ppInk.sln`, solution config `Release|x64` maps to project `Debug|x64`; build the csproj directly for a real Release.
 
+## Tests
+`tests/ppInk.Tests` is a dependency-free console runner (no NuGet) for the form-independent modules:
+`IniFile`, `Settings`, `HotkeyDetector`/`HotkeyMap`, `ToolState`, `UndoHistory`, `ShapeTool`,
+`StrokeInfo`, and the click tools (`PolyLineTool`, `ClipArtTool`, `PatternLineTool`, `TextTool`). Build ppInk first, then:
+
+```powershell
+& "<VS install dir>\MSBuild\Current\Bin\MSBuild.exe" tests\ppInk.Tests\ppInk.Tests.csproj -nologo -v:m
+tests\bin\ppInk.Tests.exe   # exit code 0 = all passed
+```
+
 ## Installing
 - Portable app, no installer: copy the `ppInk\` folder somewhere **user-writable** (config ini files live next to the exe) and add a shortcut to `ppInk.exe`.
 - Single-instance: a second launch exits silently. To reinstall after a build, close ppInk (tray icon → exit) first, then copy `ppInk\*` over the install folder.

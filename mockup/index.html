@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ggInk – UI mockup</title>
+<style>
+  :root{
+    --bg:#1c1c1e; --panel:rgba(28,28,30,.86); --panel-solid:#232326; --raised:#2c2c30;
+    --line:rgba(255,255,255,.08); --text:#f2f2f2; --muted:#9a9aa0;
+    --accent:#EFC642; --accent-ink:#1a1400; --accent-soft:rgba(239,198,66,.16);
+    --radius:14px;
+    --icon:"Segoe Fluent Icons","Segoe MDL2 Assets";
+  }
+  *{box-sizing:border-box}
+  body{margin:0;min-width:1180px;font:14px/1.4 "Segoe UI Variable Text","Segoe UI",sans-serif;color:var(--text);background:#0e0e10}
+  .i{font-family:var(--icon);font-style:normal;font-size:18px;line-height:1}
+  h1{font:600 22px "Segoe UI Variable Display","Segoe UI";margin:0}
+  h2{font:600 15px "Segoe UI Variable Display","Segoe UI";margin:0 0 4px;color:var(--accent);letter-spacing:.02em}
+  .note{color:var(--muted);font-size:13px;max-width:780px}
+  header{display:flex;align-items:center;gap:14px;padding:22px 32px 6px}
+  header img{width:44px;height:44px;mix-blend-mode:lighten}
+  section{padding:18px 32px}
+
+  /* fake desktop */
+  .desk{position:relative;width:1100px;height:560px;border-radius:12px;overflow:hidden;border:1px solid var(--line);
+    background:
+      radial-gradient(1200px 500px at 20% 10%, #3a4a6b 0%, transparent 60%),
+      radial-gradient(900px 500px at 90% 90%, #5b3a5e 0%, transparent 60%),
+      linear-gradient(135deg,#2a3142,#1b1e27);}
+  .win{position:absolute;left:60px;top:40px;width:560px;height:330px;background:#f4f4f6;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.4);color:#333;padding:40px 30px;font:15px "Segoe UI"}
+  .win .bar{position:absolute;left:0;right:0;top:0;height:32px;background:#e6e6ea;border-radius:10px 10px 0 0}
+  .win p{margin:10px 0;color:#666}
+  svg.ink{position:absolute;inset:0;pointer-events:none}
+
+  /* toolbar */
+  .tb{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;
+    padding:6px;background:var(--panel);backdrop-filter:blur(24px) saturate(140%);border:1px solid var(--line);
+    border-radius:18px;box-shadow:0 12px 40px rgba(0,0,0,.45)}
+  .tb .sep{width:1px;height:26px;background:var(--line);margin:0 3px}
+  .btn{position:relative;width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--text);cursor:pointer;border:0;background:none}
+  .btn:hover{background:rgba(255,255,255,.08)}
+  .btn.on{background:var(--accent);color:var(--accent-ink)}
+  .btn.toggle.on{background:var(--accent-soft);color:var(--accent)}
+  .btn .tip{position:absolute;bottom:48px;left:50%;transform:translateX(-50%);white-space:nowrap;background:#000;color:#fff;font-size:12px;padding:4px 8px;border-radius:6px;opacity:0;pointer-events:none;transition:.12s}
+  .btn:hover .tip{opacity:1}
+  .btn .sub{position:absolute;right:3px;bottom:3px;width:0;height:0;border-left:4px solid transparent;border-bottom:4px solid currentColor;opacity:.6}
+  .grip{width:22px;height:38px;display:grid;place-items:center;color:var(--muted);cursor:grab}
+  .brand{width:38px;height:38px;border-radius:10px;display:grid;place-items:center}
+  .brand img{width:30px;mix-blend-mode:lighten}
+  .pen{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;cursor:pointer}
+  .pen span{width:18px;height:18px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
+  .pen.on{box-shadow:0 0 0 2px var(--accent)}
+  .width{display:flex;align-items:center;gap:6px;padding:0 6px;color:var(--muted);font-size:12px}
+  .width input{width:54px;accent-color:var(--accent)}
+  .btn.danger:hover{background:#c42b1c;color:#fff}
+
+  /* subtool flyout */
+  .fly{position:absolute;bottom:80px;display:flex;gap:4px;padding:6px;background:var(--panel);backdrop-filter:blur(24px);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+
+  /* floating button */
+  .fab{position:absolute;width:56px;height:56px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#2e2e32,#151517);
+    border:1px solid rgba(239,198,66,.35);box-shadow:0 6px 20px rgba(0,0,0,.5);display:grid;place-items:center;cursor:grab;
+    user-select:none;transition:left .18s ease, top .18s ease, opacity .2s;opacity:.85;z-index:5}
+  .fab:hover{opacity:1;box-shadow:0 0 0 4px rgba(239,198,66,.18),0 6px 20px rgba(0,0,0,.5)}
+  .fab.drag{transition:none;cursor:grabbing;opacity:1}
+  .fab img{width:40px;mix-blend-mode:lighten;pointer-events:none}
+  .fab .lock{position:absolute;right:-2px;bottom:-2px;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:none;place-items:center}
+  .fab .lock .i{font-size:11px}
+  .fab.locked .lock{display:grid}
+  .snapzone{position:absolute;background:rgba(239,198,66,.12);border:1px dashed rgba(239,198,66,.6);display:none;z-index:4}
+
+  .menu{position:absolute;min-width:210px;padding:5px;background:var(--panel);backdrop-filter:blur(24px);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.5);display:none;z-index:10}
+  .menu div{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:6px;cursor:pointer}
+  .menu div:hover{background:rgba(255,255,255,.08)}
+  .menu .i{font-size:15px;width:18px;color:var(--muted)}
+  .menu hr{border:0;border-top:1px solid var(--line);margin:4px 2px}
+  .menu .kbd{margin-left:auto;color:var(--muted);font-size:12px}
+  .menu .chk{margin-left:auto;color:var(--accent)}
+
+  /* options window */
+  .opt{display:flex;width:860px;height:520px;background:var(--panel-solid);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  .opt nav{width:210px;background:#1b1b1d;padding:14px 8px;display:flex;flex-direction:column;gap:2px}
+  .opt nav .title{display:flex;align-items:center;gap:10px;padding:4px 10px 16px;font-weight:600}
+  .opt nav .title img{width:26px;mix-blend-mode:lighten}
+  .opt nav a{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:6px;color:var(--text);text-decoration:none;position:relative}
+  .opt nav a:hover{background:rgba(255,255,255,.05)}
+  .opt nav a.on{background:rgba(255,255,255,.07)}
+  .opt nav a.on::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:2px;background:var(--accent)}
+  .opt nav .i{font-size:16px}
+  .opt main{flex:1;padding:22px 26px;overflow:auto}
+  .opt main h3{font:600 20px "Segoe UI Variable Display","Segoe UI";margin:0 0 16px}
+  .row{display:grid;grid-template-columns:44px 70px 40px 1fr 90px 90px 60px;align-items:center;gap:10px;padding:8px 12px;background:var(--raised);border-radius:8px;margin-bottom:6px}
+  .row.head{background:none;color:var(--muted);font-size:12px;padding-top:0;padding-bottom:2px}
+  .sw{width:26px;height:26px;border-radius:6px;cursor:pointer;box-shadow:inset 0 0 0 1px rgba(255,255,255,.2)}
+  .tg{width:38px;height:20px;border-radius:10px;background:var(--accent);position:relative;cursor:pointer}
+  .tg::after{content:"";position:absolute;right:3px;top:3px;width:14px;height:14px;border-radius:50%;background:var(--accent-ink)}
+  .tg.off{background:transparent;box-shadow:inset 0 0 0 1px var(--muted)}
+  .tg.off::after{left:3px;right:auto;background:var(--muted)}
+  .row input[type=range]{width:100%;accent-color:var(--accent)}
+  .sel{background:#1b1b1d;border:1px solid var(--line);border-radius:6px;padding:4px 8px;color:var(--text);font-size:13px}
+  .card{background:var(--raised);border-radius:8px;padding:12px 14px;margin-bottom:6px;display:flex;align-items:center;gap:14px}
+  .card .i{font-size:18px;color:var(--muted)}
+  .card .t{flex:1}
+  .card .t small{display:block;color:var(--muted);font-size:12px}
+  .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+  .pb{padding:6px 18px;border-radius:6px;border:1px solid var(--line);background:var(--raised);color:var(--text);font:inherit;cursor:pointer}
+  .pb.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent;font-weight:600}
+
+  .icons{display:flex;gap:28px;align-items:flex-end}
+  .icons figure{margin:0;text-align:center;color:var(--muted);font-size:12px}
+  .appicon{border-radius:22%;background:#141416;display:grid;place-items:center;border:1px solid rgba(255,255,255,.08);margin:0 auto 6px}
+  .appicon img{mix-blend-mode:lighten}
+  .taskbar{display:flex;align-items:center;gap:10px;background:#202020;padding:6px 12px;border-radius:8px;color:#ddd;font-size:12px}
+  .glyphcheck{display:flex;flex-wrap:wrap;gap:6px;font-size:11px;color:var(--muted)}
+  .glyphcheck span{display:inline-flex;flex-direction:column;align-items:center;width:64px}
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.svg" alt="">
+  <div>
+    <h1>ggInk: UI mockup</h1>
+    <div class="note">Dark translucent panels, the logo's yellow as the accent, and Segoe Fluent Icons. Everything here is clickable: pick tools, drag the floating button (it snaps to the nearest edge), and right-click it for its menu.</div>
+  </div>
+</header>
+
+<section>
+  <h2>1 · Drawing toolbar and floating button, on the desktop</h2>
+  <div class="desk" id="desk">
+    <div class="win"><div class="bar"></div>
+      <b style="font-size:20px">Quarterly review</b>
+      <p>Revenue grew 18% quarter over quarter, driven by…</p>
+      <p>Next steps: hire two engineers, ship v2 in March.</p>
+    </div>
+    <svg class="ink" viewBox="0 0 1100 560">
+      <path d="M88 118 C 160 114, 240 113, 300 116" stroke="#EFC642" stroke-width="5" fill="none" stroke-linecap="round" opacity=".9"/>
+      <ellipse cx="203" cy="128" rx="34" ry="15" stroke="#ff4d4d" stroke-width="4" fill="none"/>
+      <path d="M560 60 L 242 122" stroke="#4da3ff" stroke-width="4" fill="none" stroke-linecap="round"/>
+      <path d="M242 122 l 20 2 m -20 -2 l 14 -14" stroke="#4da3ff" stroke-width="4" fill="none" stroke-linecap="round"/>
+    </svg>
+
+    <div class="snapzone" id="snapzone"></div>
+
+    <div class="fab" id="fab" style="left:1036px;top:200px" title="Click: open ggInk · Drag: move · Right-click: menu">
+      <img src="logo.svg" alt="">
+      <div class="lock"><i class="i">&#xE72E;</i></div>
+    </div>
+
+    <div class="menu" id="menu">
+      <div data-act="open"><i class="i">&#xE70F;</i>Open ggInk<span class="kbd">Ctrl+Alt+G</span></div>
+      <hr>
+      <div data-act="lock"><i class="i">&#xE72E;</i>Lock position<span class="chk" id="lockchk"></span></div>
+      <div data-act="hide"><i class="i">&#xED1A;</i>Hide floating button</div>
+      <div data-act="opac"><i class="i">&#xE793;</i>Opacity…</div>
+      <hr>
+      <div data-act="opts"><i class="i">&#xE713;</i>Options…</div>
+      <div data-act="exit"><i class="i">&#xE711;</i>Exit ggInk</div>
+    </div>
+
+    <!-- shape sub-tool flyout example -->
+    <div class="fly" id="fly" style="display:none">
+      <button class="btn on"><i class="i">&#xE739;</i></button>
+      <button class="btn"><i class="i">&#xEA3A;</i></button>
+      <button class="btn"><i class="i">&#xE738;</i></button>
+      <button class="btn"><i class="i">&#xE72A;</i></button>
+      <button class="btn"><i class="i" style="font:700 12px Segoe UI;border:1.6px solid;border-radius:50%;width:18px;height:18px;display:grid;place-items:center">1</i></button>
+      <button class="btn"><i class="i">&#xE718;</i><span class="tip">Pin sub-tools open</span></button>
+    </div>
+
+    <div class="tb" id="tb">
+      <div class="grip" title="Drag to move toolbar"><i class="i" style="font-size:14px">&#xE76F;</i></div>
+      <div class="brand"><img src="logo.svg" alt=""></div>
+      <div class="sep"></div>
+
+      <div class="pen on"><span style="background:#EFC642"></span></div>
+      <div class="pen"><span style="background:#ff4d4d"></span></div>
+      <div class="pen"><span style="background:#4da3ff"></span></div>
+      <div class="pen"><span style="background:#3ddc84"></span></div>
+      <div class="pen"><span style="background:#f2f2f2"></span></div>
+      <div class="pen"><span style="background:#111;box-shadow:inset 0 0 0 1px #666"></span></div>
+      <button class="btn"><i class="i">&#xE710;</i><span class="tip">More pens</span></button>
+      <div class="width"><i class="i" style="font-size:12px">&#xEDFB;</i><input type="range" min="1" max="40" value="8"></div>
+      <div class="sep"></div>
+
+      <button class="btn tool on" data-tip="Pen"><i class="i">&#xEE56;</i><span class="tip">Pen (P)</span></button>
+      <button class="btn tool"><i class="i">&#xE7E6;</i><span class="tip">Highlighter</span></button>
+      <button class="btn tool" id="shapes"><i class="i">&#xE739;</i><span class="sub"></span><span class="tip">Shapes: line, rectangle, ellipse, arrow, numbers</span></button>
+      <button class="btn tool"><i class="i">&#xE8D2;</i><span class="tip">Text</span></button>
+      <button class="btn tool"><i class="i">&#xE91B;</i><span class="sub"></span><span class="tip">Clip art / stamps</span></button>
+      <button class="btn tool"><i class="i">&#xE75C;</i><span class="tip">Eraser</span></button>
+      <button class="btn tool"><i class="i">&#xEF20;</i><span class="tip">Lasso select</span></button>
+      <button class="btn tool"><i class="i">&#xE7C2;</i><span class="tip">Move / scale / rotate</span></button>
+      <div class="sep"></div>
+
+      <button class="btn toggle"><i class="i">&#xE71E;</i><span class="tip">Zoom</span></button>
+      <button class="btn toggle"><i class="i">&#xE7B3;</i><span class="tip">Hide / show ink</span></button>
+      <button class="btn toggle"><i class="i">&#xE8B0;</i><span class="tip">Mouse pass-through</span></button>
+      <button class="btn"><i class="i">&#xE722;</i><span class="tip">Snapshot</span></button>
+      <button class="btn"><i class="i">&#xE714;</i><span class="tip">Record video</span></button>
+      <div class="sep"></div>
+
+      <button class="btn"><i class="i">&#xE7A7;</i><span class="tip">Undo</span></button>
+      <button class="btn"><i class="i">&#xE74D;</i><span class="tip">Clear board</span></button>
+      <button class="btn"><i class="i">&#xE712;</i><span class="tip">More: save, load, pages, dock</span></button>
+      <div class="sep"></div>
+      <button class="btn danger"><i class="i">&#xE711;</i><span class="tip">Close (Esc)</span></button>
+    </div>
+  </div>
+  <p class="note">The toolbar groups tools as <b>pens → drawing tools → view/capture → edit</b>. Less-used buttons (save, load, page next/previous, dock left/right/top, magnet) move into the <b>⋯ More</b> menu, so the bar is about half its current length. Every button you have today is still there. Tools with sub-options (shapes, clip art) show a small corner marker and open a flyout like the one shown when you click Shapes. The vertical toolbar works the same way, just rotated.</p>
+</section>
+
+<section>
+  <h2>2 · Floating button</h2>
+  <p class="note"><b>Click</b> opens ggInk. <b>Press and drag</b> moves it (right-drag still works too). When dropped it <b>snaps to the nearest screen edge</b> and the position is <b>saved straight away</b>. <b>Right-click</b> opens a menu: Lock position, Hide floating button, Opacity, Options, Exit. When it is locked it shows a small yellow lock badge, and dragging does nothing. If you hide it, Options → Floating button brings it back.</p>
+</section>
+
+<section>
+  <h2>3 · Options window</h2>
+  <div class="opt">
+    <nav>
+      <div class="title"><img src="logo.svg" alt="">ggInk Options</div>
+      <a href="#"><i class="i">&#xE713;</i>General</a>
+      <a href="#" class="on"><i class="i">&#xEE56;</i>Pens</a>
+      <a href="#"><i class="i">&#xE765;</i>Hotkeys</a>
+      <a href="#"><i class="i">&#xE714;</i>Video</a>
+      <a href="#"><i class="i">&#xE7F4;</i>Floating button</a>
+      <a href="#"><i class="i">&#xE946;</i>About</a>
+    </nav>
+    <main>
+      <h3>Pens</h3>
+      <div class="row head"><span>Show</span><span>Pen</span><span>Colour</span><span>Opacity</span><span>Width</span><span>Line style</span><span>Fading</span></div>
+      <div class="row"><div class="tg"></div><span>Pen 0</span><div class="sw" style="background:#EFC642"></div><input type="range" value="100"><select class="sel"><option>8 px</option></select><select class="sel"><option>Stroke</option></select><div class="tg off"></div></div>
+      <div class="row"><div class="tg"></div><span>Pen 1</span><div class="sw" style="background:#ff4d4d"></div><input type="range" value="100"><select class="sel"><option>8 px</option></select><select class="sel"><option>Solid</option></select><div class="tg off"></div></div>
+      <div class="row"><div class="tg"></div><span>Pen 2</span><div class="sw" style="background:#4da3ff"></div><input type="range" value="100"><select class="sel"><option>4 px</option></select><select class="sel"><option>Dash</option></select><div class="tg"></div></div>
+      <div class="row"><div class="tg"></div><span>Pen 3</span><div class="sw" style="background:#3ddc84"></div><input type="range" value="40"><select class="sel"><option>24 px</option></select><select class="sel"><option>Stroke</option></select><div class="tg off"></div></div>
+      <div class="row"><div class="tg off"></div><span>Pen 4</span><div class="sw" style="background:#f2f2f2"></div><input type="range" value="100"><select class="sel"><option>8 px</option></select><select class="sel"><option>Stroke</option></select><div class="tg off"></div></div>
+
+      <h3 style="margin-top:22px">Floating button</h3>
+      <div class="card"><i class="i">&#xE7F4;</i><div class="t">Show floating button<small>Always-on-top launcher. Click to open ggInk.</small></div><div class="tg"></div></div>
+      <div class="card"><i class="i">&#xE72E;</i><div class="t">Lock position<small>Stops it from being dragged by accident</small></div><div class="tg off"></div></div>
+      <div class="card"><i class="i">&#xE8A0;</i><div class="t">Snap to screen edges</div><div class="tg"></div></div>
+      <div class="card"><i class="i">&#xE793;</i><div class="t">Size and opacity</div><select class="sel"><option>56 px</option></select><input type="range" value="85" style="width:120px;accent-color:var(--accent)"></div>
+      <div class="foot"><button class="pb">Cancel</button><button class="pb primary">Save</button></div>
+    </main>
+  </div>
+  <p class="note">The colour/pen editor, arrow picker, clip-art lister and text-entry dialogs all get the same dark surfaces, rounded controls and yellow accent. Their layouts stay as they are today.</p>
+</section>
+
+<section>
+  <h2>4 · Logo as the app icon</h2>
+  <div class="icons">
+    <figure><div class="appicon" style="width:96px;height:96px"><img src="logo.svg" style="width:70px"></div>.exe / Start menu</figure>
+    <figure><div class="appicon" style="width:48px;height:48px"><img src="logo.svg" style="width:34px"></div>48 px</figure>
+    <figure><div class="appicon" style="width:32px;height:32px"><img src="logo.svg" style="width:24px"></div>32 px</figure>
+    <figure><div class="taskbar"><span>^</span><img src="logo.svg" style="width:16px;mix-blend-mode:lighten"><span class="i" style="font-size:14px">&#xE701;</span><span class="i" style="font-size:14px">&#xE767;</span><span>14:32</span></div>tray, 16 px</figure>
+  </div>
+  <p class="note">The icon is the logo on a dark rounded square, so it shows up on both light and dark taskbars. For the tray I'd use the yellow strokes alone, slightly thickened so they still read at 16 px. In the app, "ppInk" becomes "ggInk" in window titles and the About box. The exe file name is not changed here; that's your call below.</p>
+</section>
+
+<script>
+  // tool selection
+  document.querySelectorAll('.tb .tool').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tb .tool').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+    const fly=document.getElementById('fly');
+    if(b.id==='shapes'){const r=b.getBoundingClientRect(),d=document.getElementById('desk').getBoundingClientRect();fly.style.left=(r.left-d.left-80)+'px';fly.style.display='flex'} else fly.style.display='none';});
+  document.querySelectorAll('.tb .toggle').forEach(b=>b.onclick=()=>b.classList.toggle('on'));
+  document.querySelectorAll('.tb .pen').forEach(p=>p.onclick=()=>{document.querySelectorAll('.tb .pen').forEach(x=>x.classList.remove('on'));p.classList.add('on')});
+
+  // floating button: drag + snap + menu + lock
+  const desk=document.getElementById('desk'),fab=document.getElementById('fab'),menu=document.getElementById('menu'),zone=document.getElementById('snapzone');
+  let drag=null,locked=false,moved=false;const SNAP=70,M=8;
+  fab.addEventListener('pointerdown',e=>{if(e.button!==0)return;menu.style.display='none';if(locked)return;drag={x:e.clientX-fab.offsetLeft,y:e.clientY-fab.offsetTop};moved=false;fab.setPointerCapture(e.pointerId)});
+  fab.addEventListener('pointermove',e=>{if(!drag)return;const W=desk.clientWidth,H=desk.clientHeight;let x=e.clientX-drag.x,y=e.clientY-drag.y;
+    if(Math.abs(x-fab.offsetLeft)+Math.abs(y-fab.offsetTop)>3)moved=true; if(!moved)return; fab.classList.add('drag');
+    x=Math.max(0,Math.min(W-56,x));y=Math.max(0,Math.min(H-56,y));fab.style.left=x+'px';fab.style.top=y+'px';
+    const e2=edge(x,y,W,H);if(e2){Object.assign(zone.style,e2.z);zone.style.display='block'}else zone.style.display='none'});
+  fab.addEventListener('pointerup',e=>{if(!drag)return;drag=null;fab.classList.remove('drag');zone.style.display='none';
+    if(!moved){flash('Opening ggInk toolbar…');return}
+    const W=desk.clientWidth,H=desk.clientHeight,x=fab.offsetLeft,y=fab.offsetTop,e2=edge(x,y,W,H);
+    if(e2){fab.style.left=e2.x+'px';fab.style.top=e2.y+'px'} flash('Position saved')});
+  function edge(x,y,W,H){const d={l:x,r:W-56-x,t:y,b:H-56-y};const k=Object.keys(d).reduce((a,b)=>d[a]<d[b]?a:b);if(d[k]>SNAP)return null;
+    return {l:{x:M,y,z:{left:0,top:0,width:'6px',height:'100%'}},r:{x:W-56-M,y,z:{left:(W-6)+'px',top:0,width:'6px',height:'100%'}},
+            t:{x,y:M,z:{left:0,top:0,width:'100%',height:'6px'}},b:{x,y:H-56-M,z:{left:0,top:(H-6)+'px',width:'100%',height:'6px'}}}[k]}
+  fab.addEventListener('contextmenu',e=>{e.preventDefault();const d=desk.getBoundingClientRect();let x=e.clientX-d.left,y=e.clientY-d.top;
+    menu.style.display='block';x=Math.min(x,desk.clientWidth-menu.offsetWidth-6);y=Math.min(y,desk.clientHeight-menu.offsetHeight-6);menu.style.left=x+'px';menu.style.top=y+'px'});
+  document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target)&&e.target!==fab)menu.style.display='none'});
+  menu.onclick=e=>{const a=e.target.closest('[data-act]')?.dataset.act;menu.style.display='none';
+    if(a==='lock'){locked=!locked;fab.classList.toggle('locked',locked);document.getElementById('lockchk').innerHTML=locked?'&#10003;':'';flash(locked?'Position locked':'Position unlocked')}
+    if(a==='hide'){fab.style.opacity=0;fab.style.pointerEvents='none';flash('Hidden. Bring it back from Options → Floating button');setTimeout(()=>{fab.style.opacity='';fab.style.pointerEvents=''},2500)}
+    if(a==='open')flash('Opening ggInk toolbar…');if(a==='opts')flash('Opens Options → Floating button');if(a==='exit')flash('Exits ggInk');if(a==='opac')flash('Opacity slider');};
+  function flash(t){let f=document.getElementById('flash');if(!f){f=document.createElement('div');f.id='flash';Object.assign(f.style,{position:'absolute',top:'14px',left:'50%',transform:'translateX(-50%)',background:'rgba(0,0,0,.75)',padding:'6px 14px',borderRadius:'8px',fontSize:'13px',zIndex:20,transition:'opacity .3s'});desk.appendChild(f)}
+    f.textContent=t;f.style.opacity=1;clearTimeout(f._t);f._t=setTimeout(()=>f.style.opacity=0,1600)}
+</script>
+</body>
+</html>

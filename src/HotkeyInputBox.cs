@@ -65,11 +65,12 @@ namespace gInk
 		protected void SetBackColor()
 		{
 			if (_InWaitingKey)
-				BackColor = Color.LimeGreen;
+				BackColor = Theme.Accent;
 			else if (_ExternalConflictFlag)
-				BackColor = Color.IndianRed;
+				BackColor = Theme.Invalid;
 			else
-				BackColor = Color.White;
+				BackColor = Theme.Input;
+			ForeColor = _InWaitingKey ? Theme.AccentInk : Theme.Text;
 		}
 
         protected override void OnPreviewKeyDown(PreviewKeyDownEventArgs e)

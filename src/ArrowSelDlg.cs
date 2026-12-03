@@ -22,6 +22,12 @@ namespace gInk
         {
             Root = r;
             InitializeComponent();
+            Theme.Apply(this);
+            // arrowheads are black pictures: keep their preview area light so they stay visible
+            Color paper = Color.FromArgb(226, 226, 230);
+            ArrowHead_Pnl.Parent.BackColor = paper;
+            ArrowHead_Pnl.BackColor = paper;
+            ArrowTail_Pnl.BackColor = paper;
             PrevBtn.Text = Root.Local.ButtonPrevText;
             NextBtn.Text = Root.Local.ButtonNextText;
             AddBtn.Text = Root.Local.ButtonAddText;
@@ -38,8 +44,8 @@ namespace gInk
             if (st!=null)
             {
                 EditStroke = st;
-                ArrowHead = (string)st.ExtendedProperties[Root.ARROWSTART_FN_GUID].Data;
-                ArrowTail = (string)st.ExtendedProperties[Root.ARROWEND_FN_GUID].Data;
+                ArrowHead = st.Info().ArrowStartFile;
+                ArrowTail = st.Info().ArrowEndFile;
                 PrevBtn.Visible = false;
                 NextBtn.Visible = false;
                 AddBtn.Visible = false;
@@ -116,20 +122,20 @@ namespace gInk
         {
             if(EditStroke!=null)
             {
-                double theta = Math.Atan2((int)EditStroke.ExtendedProperties[Root.ARROWEND_Y_GUID].Data - (int)EditStroke.ExtendedProperties[Root.ARROWSTART_Y_GUID].Data,
-                                          (int)EditStroke.ExtendedProperties[Root.ARROWEND_X_GUID].Data - (int)EditStroke.ExtendedProperties[Root.ARROWSTART_X_GUID].Data);
+                double theta = Math.Atan2(EditStroke.Info().ArrowEndY - EditStroke.Info().ArrowStartY,
+                                          EditStroke.Info().ArrowEndX - EditStroke.Info().ArrowStartX);
                 int l1;
-                Root.FormCollection.StoredArrowImages[(int)EditStroke.ExtendedProperties[Root.ARROWSTART_GUID].Data].Dispose();
+                Root.FormCollection.StoredArrowImages[EditStroke.Info().ArrowStartIndex].Dispose();
                 Bitmap bmp = Root.FormCollection.PrepareArrowBitmap(ArrowHead, EditStroke.DrawingAttributes.Color, EditStroke.DrawingAttributes.Transparency,
                            Root.HiMetricToPixel(EditStroke.DrawingAttributes.Width), (float)theta, out l1);
-                Root.FormCollection.StoredArrowImages[(int)EditStroke.ExtendedProperties[Root.ARROWSTART_GUID].Data]=bmp;
-                EditStroke.ExtendedProperties.Add(Root.ARROWSTART_FN_GUID, ArrowHead);
+                Root.FormCollection.StoredArrowImages[EditStroke.Info().ArrowStartIndex]=bmp;
+                EditStroke.Info().ArrowStartFile = ArrowHead;
 
-                Root.FormCollection.StoredArrowImages[(int)EditStroke.ExtendedProperties[Root.ARROWEND_GUID].Data].Dispose();
+                Root.FormCollection.StoredArrowImages[EditStroke.Info().ArrowEndIndex].Dispose();
                 bmp = Root.FormCollection.PrepareArrowBitmap(ArrowTail, EditStroke.DrawingAttributes.Color, EditStroke.DrawingAttributes.Transparency,
                            Root.HiMetricToPixel(EditStroke.DrawingAttributes.Width), (float)(Math.PI + theta), out l1);
-                Root.FormCollection.StoredArrowImages[(int)EditStroke.ExtendedProperties[Root.ARROWEND_GUID].Data] = bmp;
-                EditStroke.ExtendedProperties.Add(Root.ARROWEND_FN_GUID, ArrowTail);
+                Root.FormCollection.StoredArrowImages[EditStroke.Info().ArrowEndIndex] = bmp;
+                EditStroke.Info().ArrowEndFile = ArrowTail;
 
                 Root.UponAllDrawingUpdate = true;
                 DialogResult = DialogResult.Cancel;
@@ -197,13 +203,13 @@ namespace gInk
             TextBox tb = sender as TextBox;
             if (float.TryParse(tb.Text.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out f))
             {
-                tb.BackColor = Color.White;
+                tb.BackColor = Theme.Input;
                 if(e != null)e.Cancel = false;
                 SaveBtn.Enabled = true;
             }
             else
             {
-                tb.BackColor = Color.Orange;
+                tb.BackColor = Theme.Invalid;
                 if (e != null) e.Cancel = true;
                 SaveBtn.Enabled = false;
             }

@@ -14,6 +14,7 @@ namespace gInk
         public Form1()
         {
             InitializeComponent();
+            Theme.Apply(this);
         }
     }
 }

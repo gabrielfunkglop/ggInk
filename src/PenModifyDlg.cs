@@ -20,6 +20,7 @@ namespace gInk
         {
             Root = root;
             InitializeComponent();
+            Theme.Apply(this);
             OkBtn.Text = Root.Local.ButtonOkText;
             CancelBtn.Text = Root.Local.ButtonCancelText;
             this.Text = Root.Local.OptionsHotkeysColorEdit;
@@ -152,10 +153,10 @@ namespace gInk
                 if (FadingCB.Checked)
                     pen.ExtendedProperties.Add(Root.FADING_PEN, Root.TimeBeforeFading);
                 else
-                    try { pen.ExtendedProperties.Remove(Root.FADING_PEN); } catch { };
+                    pen.ExtendedProperties.Unset(Root.FADING_PEN);;
                 DashStyle d = getDashStyle();
                 if (d == DashStyle.Custom)
-                    try { pen.ExtendedProperties.Remove(Root.DASHED_LINE_GUID); } catch { }
+                    pen.ExtendedProperties.Unset(Root.DASHED_LINE_GUID);
                 else
                     pen.ExtendedProperties.Add(Root.DASHED_LINE_GUID, d);
                 return true;
@@ -262,7 +263,7 @@ namespace gInk
         {
             if (getWidth() == 0)
             {
-                switch (MessageBox.Show(Root.Local.QuestionMinWidth, "ppInk", MessageBoxButtons.YesNoCancel))
+                switch (MessageBox.Show(Root.Local.QuestionMinWidth, Theme.AppName, MessageBoxButtons.YesNoCancel))
                 {
                     case DialogResult.Cancel:
                         e.Cancel = true;

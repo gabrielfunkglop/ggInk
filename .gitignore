@@ -16,3 +16,6 @@ ppinks
 .vs/
 media/
 src/obj/x64/
+
+tests/bin/
+tests/obj/

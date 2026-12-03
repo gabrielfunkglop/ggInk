@@ -370,54 +370,22 @@ namespace gInk
 
         public void LoadLocalStream(StreamReader srini)
         {
-			string sLine = "";
-			string sName = "", sPara = "";
-            Boolean FirstLineToBePrinted = true;       
-            while (sLine != null)
-			{
-				sLine = srini.ReadLine();
-				if
-				(
-					sLine != null &&
-					sLine != "" &&
-					sLine.Substring(0, 1) != "-" &&
-					sLine.Substring(0, 1) != "%" &&
-					sLine.Substring(0, 1) != "'" &&
-					sLine.Substring(0, 1) != "/" &&
-					sLine.Substring(0, 1) != "!" &&
-					sLine.Substring(0, 1) != "[" &&
-					sLine.Substring(0, 1) != "#" &&
-                    sLine.Contains("=")
-                    //sLine.Contains("=") &&
-                    //!sLine.Substring(sLine.IndexOf("=") + 1).Contains("=")
-                )
-				{
-                    if (FirstLineToBePrinted)
-                    {
-                        Console.WriteLine($"1st lang Line: {sLine}");
-                        FirstLineToBePrinted = false;
-                    }
-                    sName = sLine.Substring(0, sLine.IndexOf("="));
-					sName = sName.Trim();
-					sPara = sLine.Substring(sLine.IndexOf("=") + 1).Replace("\\n","\n");
-					sPara = sPara.Trim();
-					sPara = sPara.Trim('\"');
+            foreach (var kv in IniFile.ReadPairs(srini, upperKey: false))
+            {
+                string sName = kv.Key;
+                string sPara = kv.Value.Replace("\\n", "\n").Trim().Trim('\"');
 
-					if (sName.StartsWith("ButtonNamePen"))
-					{
-						int penid = 0;
-						if (int.TryParse(sName.Substring(13), out penid))
-						{
-							ButtonNamePen[penid] = sPara;
-						}
-					}
+                if (sName.StartsWith("ButtonNamePen"))
+                {
+                    int penid = 0;
+                    if (int.TryParse(sName.Substring(13), out penid))
+                        ButtonNamePen[penid] = sPara;
+                }
 
-					System.Reflection.FieldInfo fi = typeof(Local).GetField(sName);
-					if (fi != null)
-						fi.SetValue(this, sPara);
-				}
-			}
-			//fini.Close();
+                System.Reflection.FieldInfo fi = typeof(Local).GetField(sName);
+                if (fi != null)
+                    fi.SetValue(this, sPara);
+            }
             LoadKeyNames();
 			//CurrentLanguageFile = loname;
 		}
