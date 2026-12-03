@@ -11,7 +11,7 @@
 - `origin`   → https://github.com/gabrielfunkglop/ggInk.git (our fork, push here)
 - `upstream` → https://github.com/pubpub-zz/ppInk.git (fetch-only in practice)
 - Sync with upstream: `git fetch upstream && git merge upstream/master`
-- `gh` CLI is **not installed** on this machine; plain git over HTTPS works.
+- Machine-specific notes (local paths, tools) go in `LOCAL_NOTES.md`, excluded via `.git/info/exclude` and never committed.
 
 ## Layout
 | Path | What |
@@ -39,10 +39,11 @@
 
 ## Building (verified 2026-12-02)
 `dotnet msbuild` **fails** (MSB3822/3823: binary .resx resources need System.Resources.Extensions),
-and the in-box .NET Framework MSBuild 4.0 fails (C# 5 compiler, no `$""`). Use **VS 2022 Community MSBuild on F:**:
+and the in-box .NET Framework MSBuild 4.0 fails (C# 5 compiler, no `$""`). Use **Visual Studio 2022 MSBuild**
+(locate it with `vswhere -latest -find MSBuild\**\Bin\MSBuild.exe`):
 
 ```powershell
-& "F:\Visual Studio\Community\MSBuild\Current\Bin\MSBuild.exe" src\ppInk.csproj -nologo -v:m -p:Configuration=Release -p:Platform=x64 "-p:ReferencePath=$PWD\ppInk" -p:PostBuildEvent=
+& "<VS install dir>\MSBuild\Current\Bin\MSBuild.exe" src\ppInk.csproj -nologo -v:m -p:Configuration=Release -p:Platform=x64 "-p:ReferencePath=$PWD\ppInk" -p:PostBuildEvent=
 git checkout -- src/BuildTimestamp.cs
 ```
 - Output: `ppInk\ppInk.exe`.
@@ -51,8 +52,8 @@ git checkout -- src/BuildTimestamp.cs
 - The PreBuildEvent rewrites the tracked `src/BuildTimestamp.cs` on every build — revert it, don't commit it.
 - Note: in `ppInk.sln`, solution config `Release|x64` maps to project `Debug|x64`; build the csproj directly for a real Release.
 
-## Installed copy
-- Portable app, no installer. Installed to `%LOCALAPPDATA%\Programs\ppInk` (must be user-writable: config ini files live next to the exe) with a Start Menu shortcut `ppInk.lnk`.
-- Reinstall after a build: close ppInk (tray icon → exit), then copy `ppInk\*` over the install folder.
+## Installing
+- Portable app, no installer: copy the `ppInk\` folder somewhere **user-writable** (config ini files live next to the exe) and add a shortcut to `ppInk.exe`.
+- Single-instance: a second launch exits silently. To reinstall after a build, close ppInk (tray icon → exit) first, then copy `ppInk\*` over the install folder.
   Copying everything overwrites `config.ini`/`pens.ini`/`hotkeys.ini` — skip those to keep your settings.
-- Known upstream issue: Windows 24H2+ Microsoft.Ink regression → `ppInk\install_microsoft_ink_dll.bat` (admin). Not needed so far on this machine.
+- Known upstream issue: Windows 24H2+ Microsoft.Ink regression → `ppInk\install_microsoft_ink_dll.bat` (admin).
