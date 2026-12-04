@@ -618,6 +618,8 @@ namespace gInk
                     nbPen++;
             btPen = new Button[Root.MaxPenCount];
             gpButtons.Paint += gpButtons_PaintSeparators;
+            // a toolbar button's hover / press look changed: capture the toolbar picture again
+            ToolbarButton.HotChanged += b => { if (b.Parent == gpButtons) Root.UponButtonsUpdate |= 0x2; };
 
             for (int b = 0; b < Root.MaxDisplayedPens; b++)
             {

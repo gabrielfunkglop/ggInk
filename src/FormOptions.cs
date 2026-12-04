@@ -664,7 +664,17 @@ namespace gInk
             foreach (TabPage tp in VideoTabCtrl.TabPages) tp.AutoScroll = true;
             VideoTabCtrl.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             SaveConfigBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            lbNote.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            // the note keeps to the space left of the save button: it stretches with the window, ends in "…"
+            // when it does not fit, and shows in full as a tooltip
+            lbNote.AutoSize = false;
+            lbNote.AutoEllipsis = true;
+            lbNote.TextAlign = ContentAlignment.MiddleLeft;
+            lbNote.Size = new Size(SaveConfigBtn.Left - lbNote.Left - S(12), lbNote.Font.Height * 2 + S(4));
+            PlaceNote();
+            lbNote.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            toolTip.SetToolTip(lbNote, lbNote.Text);
+            lbNote.TextChanged += (s, e) => toolTip.SetToolTip(lbNote, lbNote.Text);
+            Theme.DarkTabScroller(VideoTabCtrl);
             // small enough to fit beside other windows, large enough to keep the save bar usable
             this.MinimumSize = new Size(S(480), S(360));
         }

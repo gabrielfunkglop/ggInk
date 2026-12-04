@@ -613,6 +613,27 @@ namespace gInk
                     }
 
 
+                    else if (req.Url.AbsolutePath == "/Options")
+                    {
+                        // opens the Options window (as the tray menu does); W and H set its size, for scripted checks
+                        string s;
+                        int w, h;
+                        if (Root.Commands.IsInking)
+                        {
+                            resp.StatusCode = 409;
+                            ret = "!!!!! Options can not be opened in Inking mode";
+                        }
+                        else
+                        {
+                            Root.OnOptions(null, EventArgs.Empty);
+                            if (query.TryGetValue("W", out s) && int.TryParse(s, out w) && query.TryGetValue("H", out s) && int.TryParse(s, out h))
+                                Root.FormOptions.Size = new System.Drawing.Size(w, h);
+                            Root.FormOptions.Activate();
+                            ret = string.Format(" {{ \"Options\" : true, \"Width\" : {0}, \"Height\" : {1} }}", Root.FormOptions.Width, Root.FormOptions.Height);
+                        }
+                    }
+
+
                     else if (req.Url.AbsolutePath == "/Fold")
                     {
                         string s;

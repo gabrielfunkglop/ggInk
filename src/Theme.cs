@@ -36,9 +36,28 @@ namespace gInk
         // with no border: toolbar buttons are never the default
         public override void NotifyDefault(bool value) { base.NotifyDefault(false); }
 
+        // ---- hover and press ----------------------------------------------------------------------
+        // The toolbar on screen is a captured picture of these buttons (FormDisplay), so a hover look shows
+        // only when the button paints it and the picture is captured again: HotChanged asks for that.
+        public static event Action<ToolbarButton> HotChanged;
+        bool hover, pressed;
+
+        void SetHot(bool h, bool p)
+        {
+            if (h == hover && p == pressed) return;
+            hover = h; pressed = p;
+            Invalidate();
+            if (HotChanged != null) HotChanged(this);
+        }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); SetHot(true, pressed); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHot(false, false); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) SetHot(hover, true); }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); SetHot(ClientRectangle.Contains(e.Location), false); }
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (!Visible) { hover = pressed = false; } }
+
         bool OwnPaint
         {
-            get { return (iconScale < 0.999f || SquareIcon) && BackgroundImage != null && string.IsNullOrEmpty(Text); }
+            get { return (iconScale < 0.999f || SquareIcon || hover || pressed) && BackgroundImage != null && string.IsNullOrEmpty(Text); }
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -64,10 +83,25 @@ namespace gInk
             }
             if (BackColor.A > 0)
                 using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
-            float w = Math.Min(Width, Height) * iconScale, h = w;   // a square icon, also on a tall button
+            // a square icon (also on a tall button), or the whole button for a stretched image such as the fold tab
+            bool square = SquareIcon || iconScale < 0.999f;
+            float side = Math.Min(Width, Height);
+            RectangleF icon = square
+                ? new RectangleF((Width - side * iconScale) / 2f, (Height - side * iconScale) / 2f, side * iconScale, side * iconScale)
+                : new RectangleF(0, 0, Width, Height);
+            if (hover || pressed)
+            {
+                // a soft rounded square behind the icon, a little stronger while pressed
+                RectangleF tile = square ? new RectangleF((Width - side) / 2f + 1, (Height - side) / 2f + 1, side - 2, side - 2)
+                                         : new RectangleF(1, 1, Width - 2, Height - 2);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(pressed ? 48 : 26, 255, 255, 255)))
+                using (GraphicsPath path = Theme.RoundRect(tile, Math.Min(tile.Width, tile.Height) / 5f))
+                    g.FillPath(b, path);
+            }
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.DrawImage(BackgroundImage, new RectangleF((Width - w) / 2f, (Height - h) / 2f, w, h));
+            g.DrawImage(BackgroundImage, icon);
             int border = FlatAppearance.BorderSize;
             if (border > 0)   // the stamp buttons show the selected stamp with a border: a rounded accent ring
             {
@@ -367,6 +401,80 @@ namespace gInk
 
         /// <summary>Dark tab headers with a gold underline that slides to the active tab. The tab control is
         /// painted entirely here (double-buffered), so the native light frame never reaches the screen.</summary>
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+
+        /// <summary>
+        /// When its tabs no longer fit, a tab control shows a native ◂▸ scroller, in the light theme
+        /// whatever the window theme says. The scroller is created only then, so whenever the tab control
+        /// resizes, a new scroller is found and painted dark by UpDownPainter.
+        /// </summary>
+        public static void DarkTabScroller(TabControl tc)
+        {
+            Action dark = () =>
+            {
+                if (!tc.IsHandleCreated) return;
+                IntPtr ud = FindWindowEx(tc.Handle, IntPtr.Zero, "msctls_updown32", null);
+                if (ud != IntPtr.Zero && !UpDownPainter.Painted.ContainsKey(ud))
+                    UpDownPainter.Painted[ud] = new UpDownPainter(ud);
+            };
+            tc.HandleCreated += (s, e) => dark();
+            tc.Resize += (s, e) => { if (tc.IsHandleCreated) tc.BeginInvoke(dark); };   // after it made its scroller
+            if (tc.IsHandleCreated) dark();
+        }
+
+        /// <summary>Paints a tab control's ◂▸ scroller over the native one: dark buttons, light chevrons.</summary>
+        private class UpDownPainter : NativeWindow
+        {
+            public static readonly System.Collections.Generic.Dictionary<IntPtr, UpDownPainter> Painted =
+                new System.Collections.Generic.Dictionary<IntPtr, UpDownPainter>();
+
+            public UpDownPainter(IntPtr hwnd) { AssignHandle(hwnd); Repaint(); }
+
+            protected override void WndProc(ref Message m)
+            {
+                base.WndProc(ref m);
+                switch (m.Msg)
+                {
+                    case 0x0002:   // WM_DESTROY
+                        Painted.Remove(Handle);
+                        ReleaseHandle();
+                        break;
+                    case 0x000F:   // WM_PAINT
+                    case 0x0200:   // WM_MOUSEMOVE
+                    case 0x0201:   // WM_LBUTTONDOWN
+                    case 0x0202:   // WM_LBUTTONUP
+                    case 0x02A3:   // WM_MOUSELEAVE
+                    case 0x000A:   // WM_ENABLE
+                        Repaint();
+                        break;
+                }
+            }
+
+            void Repaint()
+            {
+                if (Handle == IntPtr.Zero) return;
+                using (Graphics g = Graphics.FromHwnd(Handle))
+                {
+                    RectangleF r = g.VisibleClipBounds;
+                    float half = r.Width / 2f;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (SolidBrush bg = new SolidBrush(Bg)) g.FillRectangle(bg, r);
+                    using (SolidBrush b = new SolidBrush(Surface))
+                    using (Pen line = new Pen(Border))
+                    using (Pen chev = new Pen(Text, Math.Max(1.5f, r.Height / 12f)))
+                        for (int i = 0; i < 2; i++)
+                        {
+                            RectangleF btn = new RectangleF(r.X + i * half + 1, r.Y + 1, half - 2, r.Height - 2);
+                            using (GraphicsPath p = RoundRect(btn, 3)) { g.FillPath(b, p); g.DrawPath(line, p); }
+                            float cx = btn.X + btn.Width / 2f, cy = btn.Y + btn.Height / 2f, a = Math.Min(btn.Width, btn.Height) * 0.18f;
+                            float d = i == 0 ? a / 2f : -a / 2f;   // left button ‹, right button ›
+                            g.DrawLines(chev, new[] { new PointF(cx + d, cy - a), new PointF(cx - d, cy), new PointF(cx + d, cy + a) });
+                        }
+                }
+            }
+        }
+
         public static void StyleTabs(TabControl tc)
         {
             tc.DrawMode = TabDrawMode.OwnerDrawFixed;
@@ -400,6 +508,7 @@ namespace gInk
             private readonly TabControl tc;
             private RectangleF line = RectangleF.Empty;   // current underline position (animated)
             private int hot = -1;
+            private bool sliding;                          // the underline is animating to a new tab
 
             public TabPainter(TabControl t)
             {
@@ -448,13 +557,16 @@ namespace gInk
                 if (!tc.IsHandleCreated || !IsWindowVisible(tc.Handle))
                 {
                     Anim.Run(tc, this, 0, t => { });   // cancels a running slide
+                    sliding = false;
                     line = to;
                     return;
                 }
                 RectangleF from = line.IsEmpty ? to : line;
+                sliding = true;
                 Anim.Run(tc, this, 220, t =>
                 {
                     line = new RectangleF(from.X + (to.X - from.X) * t, to.Y, from.Width + (to.Width - from.Width) * t, to.Height);
+                    if (t >= 1f) sliding = false;
                     InvalidateStrip();
                 });
             }
@@ -483,7 +595,8 @@ namespace gInk
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 }
 
-                if (line.IsEmpty) line = Target(tc.SelectedIndex);
+                // outside a slide the underline follows its tab, also when the tab strip scrolls
+                if (line.IsEmpty || !sliding) line = Target(tc.SelectedIndex);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (SolidBrush a = new SolidBrush(Accent))
                 using (GraphicsPath p = RoundRect(line, 1.5f))
