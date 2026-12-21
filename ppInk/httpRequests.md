@@ -222,6 +222,16 @@ JSON fields:
 
 VisibleInk
 
+**http://localhost:7999/Options[?W=width&H=height]**
+
+*Open the Options window (ggInk). Refused with 409 while inking.*
+
+W, H = size of the window in pixels ; optional, both are needed to resize
+
+JSON fields:
+
+"Options":true, "Width", "Height" (size of the window)
+
 **http://localhost:7999/ClearScreen[?B=Tr\|Wh\|Bk\|Cu\|Me]**
 
 *Clear all strokes*
