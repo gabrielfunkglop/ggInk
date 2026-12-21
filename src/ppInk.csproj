@@ -205,6 +205,26 @@
     <Compile Include="ToolState.cs" />
     <Compile Include="InkDocument.cs" />
     <Compile Include="ShapeTools.cs" />
+    <Compile Include="FormCollection.Strokes.cs">
+      <DependentUpon>FormCollection.cs</DependentUpon>
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormCollection.Transform.cs">
+      <DependentUpon>FormCollection.cs</DependentUpon>
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormCollection.Measure.cs">
+      <DependentUpon>FormCollection.cs</DependentUpon>
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormCollection.Video.cs">
+      <DependentUpon>FormCollection.cs</DependentUpon>
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FormCollection.Files.cs">
+      <DependentUpon>FormCollection.cs</DependentUpon>
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="FormCollection.Commands.cs">
       <DependentUpon>FormCollection.cs</DependentUpon>
       <SubType>Form</SubType>
@@ -401,7 +421,6 @@
     <None Include="StrokeLSTag.png" />
     <None Include="rotate_act.png" />
     <None Include="scale_act.png" />
-    <Compile Include="ToDoList.cs" />
     <None Include="scale.png" />
     <None Include="PRpen_bg.png" />
     <None Include="PRpenS_bg.png" />
