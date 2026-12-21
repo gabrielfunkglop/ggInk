@@ -120,11 +120,11 @@ namespace gInk
             s.ReadOnly("TEXTDIALOG_MODIFY_VISIBLE", p => TextDlgHiddenModify = Settings.IsFalse(p));
             s.Int("TEXT_BACKGROUND", () => TextBackground, v => TextBackground = v, 0, 5);
             s.Custom("TEXT_DEFAULT_COLOR",
-                p => { try { DefaultFontColor = StringToColor(p); OriginalDefFontColor = DefaultFontColor; } catch { } },
-                () => DefaultFontColor == OriginalDefFontColor ? "" : DefaultFontColor.ToString());
+                p => { Color c; if (Settings.TryColor(p, out c)) DefaultFontColor = c; },
+                () => Settings.ArgbString(DefaultFontColor));
             s.Custom("NUMBER_DEFAULT_COLOR",
-                p => { try { DefaultTagColor = StringToColor(p); OriginalDefTagColor = DefaultTagColor; } catch { } },
-                () => DefaultTagColor == OriginalDefTagColor ? "" : DefaultTagColor.ToString());
+                p => { Color c; if (Settings.TryColor(p, out c)) DefaultTagColor = c; },
+                () => Settings.ArgbString(DefaultTagColor));
             s.Custom("NUMBERS",
                 p => ReadFontSpec(p, (f, i, b, sz) => { TagFont = f; if (i.HasValue) TagItalic = i.Value; if (b.HasValue) TagBold = b.Value; if (sz.HasValue) TagSize = sz.Value; }),
                 () => TagFont + "," + Settings.FormatBool(TagItalic) + "," + Settings.FormatBool(TagBold) + "," + ToScreenPct(TagSize));

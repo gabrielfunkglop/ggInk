@@ -28,7 +28,7 @@ namespace gInk
         private const int DragThreshold = 4;
 
         private ContextMenuStrip menu;
-        private ToolStripMenuItem miLock, miSnap, miSize, miOpacity;
+        private ToolStripMenuItem miOpen, miLock, miSnap, miSize, miOpacity, miHide, miOptions, miAbout, miExit;
 
         private Timer snapTimer;
         private Point snapFrom, snapTo;
@@ -302,17 +302,18 @@ namespace gInk
             menu = new ContextMenuStrip();
             Theme.Style(menu);
 
-            ToolStripMenuItem open = new ToolStripMenuItem("Open " + Theme.AppName);
-            open.Font = new Font(open.Font, FontStyle.Bold);
-            open.Click += (s, e) => Root.callshortcut();
-            menu.Items.Add(open);
+            // captions are set in LocalizeMenu each time the menu opens, as the language can change
+            miOpen = new ToolStripMenuItem();
+            miOpen.Font = new Font(miOpen.Font, FontStyle.Bold);
+            miOpen.Click += (s, e) => Root.callshortcut();
+            menu.Items.Add(miOpen);
             menu.Items.Add(new ToolStripSeparator());
 
-            miLock = new ToolStripMenuItem("Lock position");
+            miLock = new ToolStripMenuItem();
             miLock.Click += (s, e) => { Root.FormLocked = !Root.FormLocked; Redraw(); Root.SaveFloatingWindow(); };
             menu.Items.Add(miLock);
 
-            miSnap = new ToolStripMenuItem("Snap to screen edges");
+            miSnap = new ToolStripMenuItem();
             miSnap.Click += (s, e) =>
             {
                 Root.FormSnapToEdges = !Root.FormSnapToEdges;
@@ -321,17 +322,17 @@ namespace gInk
             };
             menu.Items.Add(miSnap);
 
-            miSize = new ToolStripMenuItem("Size");
-            foreach (var sz in new[] { new { n = "Small", v = 44 }, new { n = "Medium", v = 56 }, new { n = "Large", v = 72 } })
+            miSize = new ToolStripMenuItem();
+            foreach (int sz in new[] { 44, 56, 72 })     // small, medium, large
             {
-                int v = sz.v;
-                ToolStripMenuItem it = new ToolStripMenuItem(sz.n) { Tag = v };
+                int v = sz;
+                ToolStripMenuItem it = new ToolStripMenuItem() { Tag = v };
                 it.Click += (s, e) => SetButtonSize(v);
                 miSize.DropDownItems.Add(it);
             }
             menu.Items.Add(miSize);
 
-            miOpacity = new ToolStripMenuItem("Opacity");
+            miOpacity = new ToolStripMenuItem();
             foreach (int pc in new[] { 100, 85, 70, 50, 35 })
             {
                 int v = pc;
@@ -341,35 +342,53 @@ namespace gInk
             }
             menu.Items.Add(miOpacity);
 
-            ToolStripMenuItem hide = new ToolStripMenuItem("Hide floating button");
-            hide.Click += (s, e) => HideButton();
-            menu.Items.Add(hide);
+            miHide = new ToolStripMenuItem();
+            miHide.Click += (s, e) => HideButton();
+            menu.Items.Add(miHide);
 
             menu.Items.Add(new ToolStripSeparator());
-            ToolStripMenuItem opts = new ToolStripMenuItem("Options…");
-            opts.Click += (s, e) => Root.OnOptions(s, e);
-            menu.Items.Add(opts);
-            ToolStripMenuItem about = new ToolStripMenuItem("About…");
-            about.Click += (s, e) => Root.OnAbout(s, e);
-            menu.Items.Add(about);
-            ToolStripMenuItem exit = new ToolStripMenuItem("Exit " + Theme.AppName);
-            exit.Click += (s, e) => Root.OnExit(s, e);
-            menu.Items.Add(exit);
+            miOptions = new ToolStripMenuItem();
+            miOptions.Click += (s, e) => Root.OnOptions(s, e);
+            menu.Items.Add(miOptions);
+            miAbout = new ToolStripMenuItem();
+            miAbout.Click += (s, e) => Root.OnAbout(s, e);
+            menu.Items.Add(miAbout);
+            miExit = new ToolStripMenuItem();
+            miExit.Click += (s, e) => Root.OnExit(s, e);
+            menu.Items.Add(miExit);
 
             foreach (ToolStripItem it in menu.Items)
                 if (it is ToolStripMenuItem && ((ToolStripMenuItem)it).DropDown != null)
                     ((ToolStripMenuItem)it).DropDown.Renderer = menu.Renderer;
         }
 
+        private void LocalizeMenu()
+        {
+            Local l = Root.Local;
+            miOpen.Text = string.Format(l.UiOpenApp, Theme.AppName);
+            miLock.Text = l.UiLockPosition;
+            miSnap.Text = l.UiSnapToEdges;
+            miSize.Text = l.UiSize;
+            string[] sizes = l.UiSizes.Split('\n');
+            for (int i = 0; i < miSize.DropDownItems.Count && i < sizes.Length; i++)
+                miSize.DropDownItems[i].Text = sizes[i].Trim();
+            miOpacity.Text = l.UiOpacity;
+            miHide.Text = l.UiHideButton;
+            miOptions.Text = l.MenuEntryOptions + "…";
+            miAbout.Text = l.MenuEntryAbout + "…";
+            miExit.Text = l.MenuEntryExit;
+        }
+
         private void ShowMenu()
         {
+            LocalizeMenu();
             miLock.Checked = Root.FormLocked;
             miSnap.Checked = Root.FormSnapToEdges;
             foreach (ToolStripMenuItem it in miSize.DropDownItems) it.Checked = (int)it.Tag == Root.FormWidth;
             foreach (ToolStripMenuItem it in miOpacity.DropDownItems) it.Checked = (int)it.Tag == Math.Abs(Root.FormOpacity);
             string hk = "";
             try { hk = Root.Hotkeys[HotkeyId.Global].ToString(); } catch { }
-            ((ToolStripMenuItem)menu.Items[0]).ShortcutKeyDisplayString = hk;
+            miOpen.ShortcutKeyDisplayString = hk;
             menu.Show(Control.MousePosition);
         }
 
@@ -390,7 +409,7 @@ namespace gInk
             try
             {
                 Root.trayIcon.ShowBalloonTip(4000, Theme.AppName,
-                    "Floating button hidden. Turn it back on in Options (\"Show floating window\").", ToolTipIcon.Info);
+                    string.Format(Root.Local.UiButtonHidden, Root.Local.OptionsGeneralShowFloatingWindow), ToolTipIcon.Info);
             }
             catch { }
         }

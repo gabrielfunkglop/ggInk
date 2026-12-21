@@ -192,10 +192,20 @@ namespace gInk
                         LoadFile = LoadStrokes,
                         ClearBoard = () => CmdClear(false),
                         StrokesFolder = () => Root.SaveStrokesPath,
+                        SaveFailed = fn => PageFileError(Root.Local.FileCanNotWrite, fn),
+                        LoadFailed = fn => PageFileError(Root.Local.FileCanNotRead, fn),
                     };
                 return document;
             }
         }
+        void PageFileError(string message, string fn)
+        {
+            bool inking = IC.Enabled;       // false in pointer mode: leave it so
+            AllowInteractions(true);        // the overlay takes the clicks while inking: let the message box be reached
+            try { MessageBox.Show(this, string.Format(message, fn), Theme.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            finally { if (inking) AllowInteractions(false); }
+        }
+
         public int PageIndex { get { return Document.PageIndex; } }
         public int PageMax { get { return Document.PageCount - 1; } }
 
@@ -710,7 +720,7 @@ namespace gInk
             btMore.TabStop = false;
             btMore.Visible = false;
             btMore.Click += (s, e) => ShowMoreMenu();
-            toolTip.SetToolTip(btMore, "More: save, open, pages");
+            toolTip.SetToolTip(btMore, Root.Local.UiMoreHint);
             gpButtons.Controls.Add(btMore);
 
             MoreMenu = new ContextMenuStrip();
@@ -737,19 +747,20 @@ namespace gInk
                 ToolbarMoved = false;
                 return;
             }
+            toolTip.SetToolTip(btMore, Root.Local.UiMoreHint);  // the language may have changed since
             MoreMenu.Items.Clear();
             if (Root.LoadSaveEnabled)
             {
-                AddMoreItem("Save drawing", () => CmdSaveStrokes(false));
-                AddMoreItem("Save as…", () => CmdSaveStrokes(true));
-                AddMoreItem("Open last drawing", () => CmdLoadStrokes(false));
-                AddMoreItem("Open file…", () => CmdLoadStrokes(true));
+                AddMoreItem(Root.Local.UiMoreSave, () => CmdSaveStrokes(false));
+                AddMoreItem(Root.Local.UiMoreSaveAs, () => CmdSaveStrokes(true));
+                AddMoreItem(Root.Local.UiMoreOpenLast, () => CmdLoadStrokes(false));
+                AddMoreItem(Root.Local.UiMoreOpenFile, () => CmdLoadStrokes(true));
             }
             if (Root.PagesEnabled)
             {
                 if (MoreMenu.Items.Count > 0) MoreMenu.Items.Add(new ToolStripSeparator());
-                AddMoreItem("Previous page", () => CmdPagePrev());
-                AddMoreItem("Next page", () => CmdPageNext());
+                AddMoreItem(Root.Local.PagePrevHK, () => CmdPagePrev());
+                AddMoreItem(Root.Local.PageNextHK, () => CmdPageNext());
             }
             Point p = gpButtons.PointToScreen(new Point(btMore.Left, btMore.Top));
             Size ms = MoreMenu.GetPreferredSize(Size.Empty);
@@ -2302,8 +2313,18 @@ namespace gInk
             st.Info().TextFont = TagFont;
             st.Info().TextFontSize = (double)TagSize;
             st.Info().TextFontStyle = (TagItalic ? FontStyle.Italic : FontStyle.Regular) | (TagBold ? FontStyle.Bold : FontStyle.Regular);
+            ApplyDefaultColor(st, Root.DefaultTagColor);
             st.Info().Rotation = 0.0;
             return st;
+        }
+
+        /// <summary>Gives a new text or tag the default colour set in the options, if any (alpha 0 = keep the pen's colour).</summary>
+        static void ApplyDefaultColor(Stroke st, Color c)
+        {
+            if (c.A == 0)
+                return;
+            st.DrawingAttributes.Color = Color.FromArgb(c.R, c.G, c.B);
+            st.DrawingAttributes.Transparency = (byte)(255 - c.A);
         }
 
         double TextTheta = 0.0;
@@ -2347,6 +2368,7 @@ namespace gInk
             st.Info().IsStroke = false;
             if ((fil_in % 2) == 1)
                 st.Info().IsStroke = true;
+            ApplyDefaultColor(st, Root.DefaultFontColor);
             Root.FormCollection.IC.Ink.Strokes.Add(st);
             if (st.Info().IsFading)
                 FadingList.Add(st);
@@ -2390,7 +2412,7 @@ namespace gInk
             return ret;
         }
 
-        private float NearestStroke(Point pt, bool ptInPixel, out Stroke minStroke, out float pos, bool Search4Text = true, bool butLast = false, bool Magnet = true)
+        private float NearestStroke(Point pt, bool ptInPixel, out Stroke minStroke, out float pos, bool Search4Text = true, bool butLast = false, bool Magnet = true, Func<Stroke, bool> ignore = null)
         {
             if (ptInPixel)
                 IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref pt);
@@ -2408,7 +2430,7 @@ namespace gInk
             for (int i = IC.Ink.Strokes.Count - (butLast ? 2 : 1); i >= 0; i--)
             {
                 Stroke st = IC.Ink.Strokes[i];
-                if (st.Info().IsDeletion)
+                if (st.Info().IsDeletion || (ignore != null && ignore(st)))
                     continue;
                 //Rectangle r = st.GetBoundingBox();
                 //float mag = Root.PixelToHiMetric(Root.MinMagneticRadius());
@@ -2425,7 +2447,7 @@ namespace gInk
             return dst;
         }
 
-        private void MagneticEffect(int cursorX0, int cursorY0, ref int cursorX, ref int cursorY, bool Magnetic = false)
+        private void MagneticEffect(int cursorX0, int cursorY0, ref int cursorX, ref int cursorY, bool Magnetic = false, Func<Stroke, bool> ignore = null)
         {
             int dist(int x, int y)
             {
@@ -2446,7 +2468,7 @@ namespace gInk
             if ((Control.ModifierKeys & Keys.Control) != Keys.None || (Control.ModifierKeys & Keys.Shift) != Keys.None)  // force temporarily Magnetic off if ctrl or shift is depressed
                 Magnetic = false;
             if ((Magnetic || (Control.ModifierKeys & Keys.Control) != Keys.None) &&
-                (NearestStroke(new Point(cursorX, cursorY), true, out st, out pos, false, true) < Root.PixelToHiMetric(Root.MinMagneticRadius())))
+                (NearestStroke(new Point(cursorX, cursorY), true, out st, out pos, false, ignore == null, true, ignore) < Root.PixelToHiMetric(Root.MinMagneticRadius())))
             {
                 pt = st.GetPoint((int)Math.Round(pos));
                 IC.Renderer.InkSpaceToPixel(Root.FormDisplay.gOneStrokeCanvus, ref pt);
@@ -2461,7 +2483,7 @@ namespace gInk
             if ((Magnetic || (ModifierKeys & Keys.Control) != Keys.None))
                 foreach (Stroke stk in IC.Ink.Strokes)
                 {
-                    if (stk.Info().HasTextSize)
+                    if (stk.Info().HasTextSize && (ignore == null || !ignore(stk)))
                     {
                         int x0 = Root.HiMetricToPixel((int)stk.Info().TextX);
                         int y0 = Root.HiMetricToPixel((int)stk.Info().TextY);
@@ -2775,6 +2797,9 @@ namespace gInk
 
         int dbgcpt = 0;
         private Stroke currentStroke = null;
+        private int penDownStrokeId = 0;        // the stroke the pen is drawing now, whatever the tool
+        private Point moveGrabOffset;           // from the pen to the grabbed (magnetised) point of the moved stroke, in pixels
+        private Point moveLastXY;               // where the grabbed point was put last, in ink space
         private int HideMetricCountDown = 0;
 
 
@@ -3089,6 +3114,8 @@ namespace gInk
             else
                 e.Stroke.Info().IsHidden = true; // Others should be hidden.
 
+            penDownStrokeId = e.Stroke.Id;
+
             if (Root.LassoMode)
             {
                 e.Stroke.Info().IsLasso = true;
@@ -3221,6 +3248,9 @@ namespace gInk
             }
             if (Root.ToolSelected != Tools.Hand && !Root.LassoMode)
                 MagneticEffect(Root.CursorX0 - 1, Root.CursorY0, ref Root.CursorX0, ref Root.CursorY0, Root.MagneticRadius > 0); // analysis of magnetic will be done within the function
+            moveGrabOffset = new Point(Root.CursorX0 - e.X, Root.CursorY0 - e.Y);
+            moveLastXY = new Point(Root.CursorX0, Root.CursorY0);
+            IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref moveLastXY);
             if (Root.InkVisible)
             {
                 Root.CursorX = Root.CursorX0;
@@ -3478,12 +3508,16 @@ namespace gInk
                 }
                 else if (movedStroke != null)
                 {
-                    //TODO: ajouter aimantation
-                    /*Console.WriteLine(Root.CursorX0.ToString() + " ~ " + Root.CursorY0.ToString());
-                    Point xy = new Point(Root.CursorX,Root.CursorY);
-                    IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref xy);
-                    */
-                    MoveStrokeAndProperties(movedStroke, currentxy.X - LasteXY.X, currentxy.Y - LasteXY.Y, true);
+                    // the grabbed point follows the pen and is attracted like the end of a line: by the other strokes
+                    // and by the magnetic angles from where it started (same Ctrl / Shift rules)
+                    int gx = e.X + moveGrabOffset.X, gy = e.Y + moveGrabOffset.Y;
+                    int movedId = movedStroke.Id;
+                    MagneticEffect(Root.CursorX0, Root.CursorY0, ref gx, ref gy, Root.MagneticRadius > 0,
+                                   s => s.Id == movedId || s.Id == penDownStrokeId);
+                    Point grabbed = new Point(gx, gy);
+                    IC.Renderer.PixelToInkSpace(Root.FormDisplay.gOneStrokeCanvus, ref grabbed);
+                    MoveStrokeAndProperties(movedStroke, grabbed.X - moveLastXY.X, grabbed.Y - moveLastXY.Y, true);
+                    moveLastXY = grabbed;
 
                     Root.FormDisplay.ClearCanvus();
                     Root.FormDisplay.DrawStrokes();
@@ -6521,7 +6555,7 @@ namespace gInk
             }
             else if (((Button)sender).Name.Contains("Numb"))
             {
-                CustomizeAndOpenSubTools(-1, "SubToolsNumb", new string[] { "tool_numb_act", "tool_numb", "tool_numb_fillW", "tool_numb_fillB" }, Root.Local.OvalSubToolsHints,
+                CustomizeAndOpenSubTools(-1, "SubToolsNumb", new string[] { "tool_numb_act", "tool_numb", "tool_numb_fillW", "tool_numb_fillB" }, Root.Local.NumberSubToolsHints,
                      new Func<int, bool>[] { ii => { SelectTool(Tools.NumberTag,Filling.Empty); return true; },
                                                              ii => { SelectTool(Tools.NumberTag,Filling.PenColorFilled); return true; },  // the setNumber is done in the Case PenColorFilled
                                                              //ii => { SelectTool(Tools.Oval,Filling.Outside ); return true; },

@@ -86,6 +86,8 @@ namespace gInk
         public Action<string> LoadFile;     // adds a strokes file's strokes to the live ink
         public Action ClearBoard;           // clears the live strokes and resets the background
         public Func<string> StrokesFolder;  // where pages and the autosave go
+        public Action<string> SaveFailed;   // tells the user a page file could not be written (the page is kept)
+        public Action<string> LoadFailed;   // tells the user a page file could not be read
 
         public event Action Changed;
 
@@ -183,31 +185,56 @@ namespace gInk
             return GoToPage(PageIndex - 1);
         }
 
-        /// <summary>Moves to the next page, creating a blank one after the last.</summary>
+        /// <summary>Moves to the next page, creating a blank one after the last. False when the present page can not be saved.</summary>
         public bool NextPage() { return GoToPage(PageIndex + 1); }
 
         bool GoToPage(int index)
         {
-            Try(() => SaveFile(PageFile(PageIndex)));
+            // leaving the page clears the board, so stay on it when its strokes could not be written
+            string leaving = null;
+            if (!Try(() =>
+                {
+                    leaving = PageFile(PageIndex);
+                    Directory.CreateDirectory(Folder);
+                    SaveFile(leaving);
+                }))
+            {
+                if (SaveFailed != null) SaveFailed(leaving ?? StrokesFolder());
+                return false;
+            }
             bool existing = index < PageCount;
+            UndoHistory<Ink> h;
+            histories.TryGetValue(index, out h);
+            string unreadable = null;
             switchingPage = true;
             try
             {
                 PageIndex = index;
                 ClearBoard();
                 if (existing)
-                    Try(() => LoadFile(PageFile(PageIndex)));
+                {
+                    string file = PageFile(PageIndex);
+                    if (!Try(() =>
+                        {
+                            if (!File.Exists(file)) throw new FileNotFoundException("page file missing", file);
+                            LoadFile(file);
+                        }))
+                    {
+                        unreadable = file;
+                        if (h != null) Restore(h.Current);      // the page as it was left, still in memory
+                    }
+                }
                 else
                     PageCount = index + 1;
             }
             finally { switchingPage = false; }
             // the page as shown is its present state; a page seen before keeps its own earlier history
-            UndoHistory<Ink> h;
-            if (histories.TryGetValue(PageIndex, out h))
+            if (h != null)
                 h.Checkpoint(Snapshot());
             else
                 histories[PageIndex] = new UndoHistory<Ink>(UndoLevels, Snapshot());
             RaiseChanged();
+            if (unreadable != null && LoadFailed != null) LoadFailed(unreadable);
             return true;
         }
 
@@ -222,12 +249,13 @@ namespace gInk
             return true;
         }
 
-        static void Try(Action a)
+        static bool Try(Action a)
         {
-            try { a(); }
+            try { a(); return true; }
             catch (Exception ex)
             {
                 Program.WriteErrorLog("Silent exception logged \r\n:" + ex.Message + "\r\n\r\nStack Trace:\r\n" + ex.StackTrace + "\r\n\r\n");
+                return false;
             }
         }
     }
