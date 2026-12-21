@@ -167,6 +167,20 @@ namespace gInk
         Panel ToolbarColorSwatch;
         GlyphButton[] OrientationBtns;
 
+        // Captions of the controls created in code, applied again whenever the language changes.
+        readonly List<Action> localizers = new List<Action>();
+
+        void Localize(Control c, Func<string> text)
+        {
+            localizers.Add(() => c.Text = text());
+        }
+
+        static string Short(string s)
+        {
+            int i = s.IndexOf('(');
+            return (i < 0 ? s : s.Substring(0, i)).Trim();
+        }
+
         private void LayoutGeneralTab()
         {
             // designer coordinates have already been scaled by AutoScaleMode.Font; scale ours the same way
@@ -182,10 +196,10 @@ namespace gInk
                 }
                 c.Location = new Point(S(px), S(py));
             };
-            Func<TabPage, string, int, int, int, int, GroupBox> section = (page, title, px, py, w, h) =>
+            Func<TabPage, Func<string>, int, int, int, int, GroupBox> section = (page, title, px, py, w, h) =>
             {
                 GroupBox g = new DarkGroupBox();
-                g.Text = title;
+                Localize(g, title);
                 g.Location = new Point(S(px), S(py));
                 g.Size = new Size(S(w), S(h));
                 page.Controls.Add(g);
@@ -197,29 +211,30 @@ namespace gInk
                 g.Location = new Point(S(px), S(py));
                 g.Size = new Size(S(w), S(h));
             };
-            Func<Control, string, int, int, Label> label = (parent, text, px, py) =>
+            Func<Control, Func<string>, int, int, Label> label = (parent, text, px, py) =>
             {
                 Label l = new Label();
                 l.AutoSize = true;
-                l.Text = text;
+                Localize(l, text);
                 parent.Controls.Add(l);
                 l.Location = new Point(S(px), S(py));
                 return l;
             };
-            Func<string, TabPage> newPage = title =>
+            Func<Func<string>, TabPage> newPage = title =>
             {
-                TabPage p = new TabPage(title);
+                TabPage p = new TabPage();
+                Localize(p, title);
                 p.Padding = tabPage1.Padding;
                 p.Margin = tabPage1.Margin;
                 p.BackColor = tabPage1.BackColor;
                 return p;
             };
 
-            tabPage1.Text = "General";
-            tpToolbar = newPage("Toolbar");
-            tpSnapshot = newPage("Snapshot");
-            tpText = newPage("Text and Arrows");
-            tpTools = newPage("Drawing Aids");
+            Local T = Root.Local;       // one object for the whole run; changing language refills its fields
+            tpToolbar = newPage(() => T.UiTabToolbar);
+            tpSnapshot = newPage(() => Short(T.ButtonNameSnapshot));
+            tpText = newPage(() => T.UiTabTextArrows);
+            tpTools = newPage(() => T.UiTabDrawingAids);
             // TabPages.Insert is ignored until the tab control has a handle, so rebuild the list in order
             List<TabPage> pages = new List<TabPage>();
             foreach (TabPage tp in VideoTabCtrl.TabPages) pages.Add(tp);
@@ -266,29 +281,29 @@ namespace gInk
             };
             var tiles = new[]
             {
-                Tuple.Create((Control)cbToolsEnabled,    "\uEE56", "Drawing tools"),
-                Tuple.Create((Control)cbEraserEnabled,   "\uE75C", "Eraser"),
-                Tuple.Create((Control)cbPanEnabled,      "\uE7C2", "Pan"),
-                Tuple.Create((Control)ZoomEnabledCb,     "\uE8A3", "Zoom"),
-                Tuple.Create((Control)cbPointerEnabled,  "\uE8B0", "Pointer"),
-                Tuple.Create((Control)cbWidthEnabled,    "",       "Pen width"),
-                Tuple.Create((Control)cbInkVisibleEnabled,"\uED1A","Hide ink"),
-                Tuple.Create((Control)cbSnapEnabled,     "\uE722", "Snapshot"),
-                Tuple.Create((Control)cbUndoEnabled,     "\uE7A7", "Undo"),
-                Tuple.Create((Control)cbClearEnabled,    "\uE74D", "Clear"),
-                Tuple.Create((Control)cbPagesEnabled,    "\uE8C8", "Pages"),
-                Tuple.Create((Control)cbLoadSaveEnabled, "\uE74E", "Load / save"),
-                Tuple.Create((Control)ColorPickerEnaCb,  "\uEF3C", "Colour picker"),
+                Tuple.Create((Control)cbToolsEnabled,    "\uEE56", (Func<string>)(() => T.UiDrawingTools)),
+                Tuple.Create((Control)cbEraserEnabled,   "\uE75C", (Func<string>)(() => Short(T.ButtonNameErasor))),
+                Tuple.Create((Control)cbPanEnabled,      "\uE7C2", (Func<string>)(() => T.UiPan)),
+                Tuple.Create((Control)ZoomEnabledCb,     "\uE8A3", (Func<string>)(() => Short(T.ButtonNameZoom))),
+                Tuple.Create((Control)cbPointerEnabled,  "\uE8B0", (Func<string>)(() => Short(T.ButtonNameMousePointer))),
+                Tuple.Create((Control)cbWidthEnabled,    "",       (Func<string>)(() => Short(T.ButtonNamePenwidth))),
+                Tuple.Create((Control)cbInkVisibleEnabled,"\uED1A",(Func<string>)(() => Short(T.ButtonNameInkVisible))),
+                Tuple.Create((Control)cbSnapEnabled,     "\uE722", (Func<string>)(() => Short(T.ButtonNameSnapshot))),
+                Tuple.Create((Control)cbUndoEnabled,     "\uE7A7", (Func<string>)(() => Short(T.ButtonNameUndo))),
+                Tuple.Create((Control)cbClearEnabled,    "\uE74D", (Func<string>)(() => Short(T.ButtonNameClear))),
+                Tuple.Create((Control)cbPagesEnabled,    "\uE8C8", (Func<string>)(() => T.UiPages)),
+                Tuple.Create((Control)cbLoadSaveEnabled, "\uE74E", (Func<string>)(() => T.UiLoadSave)),
+                Tuple.Create((Control)ColorPickerEnaCb,  "\uEF3C", (Func<string>)(() => T.OptionsHotkeysColorPicker)),
             };
             int rows = (tiles.Length + COLS - 1) / COLS;
-            grpToolbar = section(tpToolbar, "Buttons", M, M, FULLW, TOP + rows * TILEH + (rows - 1) * TGAP + 16);
+            grpToolbar = section(tpToolbar, () => T.UiButtons, M, M, FULLW, TOP + rows * TILEH + (rows - 1) * TGAP + 16);
             int zoomLast = 3;
             for (int i = 0; i < tiles.Length; i++)
             {
                 Control model = tiles[i].Item1;
                 ToolTile tile = new ToolTile();
                 tile.Glyph = tiles[i].Item2;
-                tile.Text = tiles[i].Item3;
+                Localize(tile, tiles[i].Item3);
                 if (model == cbWidthEnabled) tile.DrawIcon = penWidthIcon;
                 tile.Size = new Size(S(tileW), S(TILEH));
                 put(grpToolbar, tile, L + (i % COLS) * (tileW + TGAP), TOP + (i / COLS) * (TILEH + TGAP));
@@ -322,10 +337,10 @@ namespace gInk
             int y0 = M + (TOP + rows * TILEH + (rows - 1) * TGAP + 16) + GAP;
 
             // ---- Toolbar: appearance -------------------------------------------------------------
-            grpToolbarLook = section(tpToolbar, "Appearance", col1, y0, COLW, 0);
+            grpToolbarLook = section(tpToolbar, () => T.UiAppearance, col1, y0, COLW, 0);
             const int LF = 130;         // input column in this narrower section
             int y = TOP;
-            label(grpToolbarLook, "Background", L, y + 5);
+            label(grpToolbarLook, () => T.UiBackground, L, y + 5);
             ToolbarColorSwatch = new Panel();
             ToolbarColorSwatch.BorderStyle = BorderStyle.FixedSingle;
             ToolbarColorSwatch.Size = new Size(S(56), S(24));
@@ -333,7 +348,7 @@ namespace gInk
             ToolbarColorSwatch.Tag = "notheme";
             put(grpToolbarLook, ToolbarColorSwatch, LF, y + 1);
             Button pickColor = new Button();
-            pickColor.Text = "Change…";
+            Localize(pickColor, () => T.UiChange);
             pickColor.Size = new Size(S(100), S(26));
             put(grpToolbarLook, pickColor, LF + 66, y);
             EventHandler pick = (s, e) => ToolbarDwg_Click(ToolbarDwg, EventArgs.Empty);
@@ -343,16 +358,15 @@ namespace gInk
             ToolbarDwg.BackColorChanged += (s, e) => ToolbarColorSwatch.BackColor = Color.FromArgb(255, ToolbarDwg.BackColor);
             y += ROW;
 
-            label(grpToolbarLook, "Height", L, y + 5);
+            label(grpToolbarLook, () => T.UiHeight, L, y + 5);
             put(grpToolbarLook, ToolBarHeight, LF, y + 2);
             ToolBarHeight.Width = S(56);
             put(grpToolbarLook, lblToolbarHeight, LF + 66, y - 1);
             lblToolbarHeight.ForeColor = Theme.Muted;
             y += ROW + 4;
 
-            label(grpToolbarLook, "Orientation", L, y + 6);
+            label(grpToolbarLook, () => T.UiOrientation, L, y + 6);
             string[] arrows = { "\uE72B", "\uE72A", "\uE74A", "\uE74B" };   // toLeft, toRight, toUp, toDown
-            string[] tips = { "Unfolds to the left", "Unfolds to the right", "Unfolds upwards", "Unfolds downwards" };
             OrientationBtns = new GlyphButton[4];
             for (int i = 0; i < 4; i++)
             {
@@ -361,7 +375,11 @@ namespace gInk
                 gb.Glyph = arrows[i];
                 gb.Size = new Size(S(40), S(30));
                 put(grpToolbarLook, gb, LF + i * 46, y);
-                toolTip.SetToolTip(gb, tips[i]);
+                localizers.Add(() =>
+                {
+                    string[] tips = T.UiUnfoldHints.Split('\n');     // left, right, up, down
+                    if (o < tips.Length) toolTip.SetToolTip(gb, tips[o].Trim());
+                });
                 gb.Click += (s, e) =>
                 {
                     Root.ToolbarOrientation = o;
@@ -380,7 +398,7 @@ namespace gInk
             put(grpToolbarLook, PensOnTwoLinesCb, LF + 120, y);
             y += ROW - 4;
 
-            label(grpToolbarLook, "Clipart slots", L, y + 8);
+            label(grpToolbarLook, () => T.UiClipartSlots, L, y + 8);
             int cx = LF;
             foreach (Button cbtn in new[] { Clip1Btn, Clip2Btn, Clip3Btn })
             {
@@ -394,9 +412,14 @@ namespace gInk
             grpToolbarLook.Height = S(y);
 
             // ---- Toolbar: behaviour --------------------------------------------------------------
-            grpToolbarBehaviour = section(tpToolbar, "Behaviour", col2, y0, COLW, 0);
+            grpToolbarBehaviour = section(tpToolbar, () => T.UiBehaviour, col2, y0, COLW, 0);
             y = TOP;
-            foreach (CheckBox c in new[] { cbAllowDragging, StartFoldedCb, KeepUnfoldedPointerCb, AltTabActivateCb })
+            CheckBox moreMenuCb = new CheckBox();
+            moreMenuCb.AutoSize = true;
+            moreMenuCb.Checked = Root.ToolbarMoreMenu;
+            moreMenuCb.CheckedChanged += (s, e) => Root.ToolbarMoreMenu = moreMenuCb.Checked;
+            Localize(moreMenuCb, () => T.UiMoreMenuOption);
+            foreach (CheckBox c in new[] { cbAllowDragging, StartFoldedCb, KeepUnfoldedPointerCb, AltTabActivateCb, moreMenuCb })
             {
                 put(grpToolbarBehaviour, c, L, y);
                 y += ROW - 4;
@@ -404,7 +427,7 @@ namespace gInk
             grpToolbarBehaviour.Height = S(y + 8);
 
             // ---- General: application settings + board ---------------------------------------------
-            grpGeneral = section(tabPage1, "Application", col1, M, COLW, 0);
+            grpGeneral = section(tabPage1, () => T.UiApplication, col1, M, COLW, 0);
             y = TOP;
             put(grpGeneral, lbLanguage, L, y + 3); put(grpGeneral, comboLanguage, FIELD, y);
             comboLanguage.Width = S(COLW - FIELD - L);
@@ -415,7 +438,7 @@ namespace gInk
             put(grpGeneral, APIRestLbl, L, y + 3); put(grpGeneral, APIRestEd, FIELD, y);
             APIRestEd.Width = S(COLW - FIELD - L);
             y += ROW;
-            label(grpGeneral, "Redraw rate (fps)", L, y + 3);
+            label(grpGeneral, () => T.UiRedrawRate, L, y + 3);
             NumericUpDown numRedraw = new NumericUpDown();
             numRedraw.Minimum = FormDisplay.MinRedrawFps;
             numRedraw.Maximum = FormDisplay.MaxRedrawFps;
@@ -428,7 +451,7 @@ namespace gInk
             };
             put(grpGeneral, numRedraw, FIELD, y);
             numRedraw.Width = S(70);
-            Label redrawHint = label(grpGeneral, "match your monitor, e.g. 60, 144, 180", FIELD + 78, y + 3);
+            Label redrawHint = label(grpGeneral, () => T.UiRedrawHint, FIELD + 78, y + 3);
             redrawHint.ForeColor = Theme.Muted;
             y += ROW + 4;
             put(grpGeneral, cbWhiteIcon, L, y);
@@ -454,7 +477,7 @@ namespace gInk
             BoardCustColorPnl.Dock = DockStyle.Fill;
 
             // ---- Snapshot ------------------------------------------------------------------------
-            grpSnapshot = section(tpSnapshot, "Snapshot", col1, M, COLW, 0);
+            grpSnapshot = section(tpSnapshot, () => Short(T.ButtonNameSnapshot), col1, M, COLW, 0);
             y = TOP;
             put(grpSnapshot, lbSnapshotsavepath, L, y);
             y += 24;
@@ -475,7 +498,7 @@ namespace gInk
             grpSnapshot.Height = S(y);
 
             // ---- Text and Arrows ----------------------------------------------------------------
-            grpText = section(tpText, "Text", col1, M, COLW, 0);
+            grpText = section(tpText, () => Short(T.ButtonNameText), col1, M, COLW, 0);
             y = TOP;
             int btnW = 150;
             put(grpText, DefTxtLbl, L, y + 4);
@@ -503,7 +526,7 @@ namespace gInk
 
             // ---- Drawing aids: magnet, measurement | zoom, spot -----------------------------------
             int hMag = TOP + 24 + 16;
-            grpMagnet = section(tpTools, "Magnet", col1, M, COLW, hMag);
+            grpMagnet = section(tpTools, () => Short(T.ButtonNameMagn), col1, M, COLW, hMag);
             y = TOP;
             put(grpMagnet, MagnetLbl, L, y + 3);
             int mx = COLW - L - 112;
@@ -520,7 +543,7 @@ namespace gInk
             put(MeasurementBox, Measuse1Lbl, L, y + 3);
             put(MeasurementBox, Measure2ScaleEd, 84, y); Measure2ScaleEd.Width = S(60);
             put(MeasurementBox, Measure2UnitEd, 150, y); Measure2UnitEd.Width = S(60);
-            label3.Text = "decimals";
+            Localize(label3, () => T.UiDecimals);
             label3.AutoSize = true;
             put(MeasurementBox, label3, FIELD + 30, y + 3);
             put(MeasurementBox, Measure2DigEd, FIELD + 100, y); Measure2DigEd.Width = S(30);
@@ -549,7 +572,7 @@ namespace gInk
             // selected recorder are enabled.
             const int VF = 130;         // input column in the video sections
             Font regular = this.Font;
-            grpRecording = section(VideoTab, "Recording", col1, M, COLW, 0);
+            grpRecording = section(VideoTab, () => T.UiRecording, col1, M, COLW, 0);
             y = TOP;
             foreach (RadioButton rb in new[] { OptNoVideo, OptObsRecord, OptObsBcast, OptFfmpeg })
             {
@@ -561,7 +584,7 @@ namespace gInk
             grpRecording.Height = S(y + 6);
             int yv = M + y + 6 + GAP;
 
-            grpObs = section(VideoTab, "OBS (WebSocket)", col1, yv, COLW, 0);
+            grpObs = section(VideoTab, () => "OBS (WebSocket)", col1, yv, COLW, 0);
             y = TOP;
             put(grpObs, LblWsUrl, L, y + 3); put(grpObs, WsUrlTxt, VF, y); WsUrlTxt.Width = S(COLW - VF - L);
             y += ROW;
@@ -594,7 +617,7 @@ namespace gInk
             put(VideoTab, CreateM3u, col1 + 8, yv - 2);
             CreateM3u.BringToFront();
 
-            grpFfmpeg = section(VideoTab, "FFmpeg", col2, M, COLW, 0);
+            grpFfmpeg = section(VideoTab, () => "FFmpeg", col2, M, COLW, 0);
             y = TOP;
             put(grpFfmpeg, LblFileName, L, y + 3); put(grpFfmpeg, FfmegFileNameTxt, VF, y);
             FfmegFileNameTxt.Width = S(COLW - VF - L);
@@ -610,7 +633,7 @@ namespace gInk
             y += 70 + 14;
             grpFfmpeg.Height = S(y);
 
-            grpPlaceholders = section(VideoTab, "Placeholders", col2, M + y + GAP, COLW, 60);
+            grpPlaceholders = section(VideoTab, () => T.UiPlaceholders, col2, M + y + GAP, COLW, 60);
             LblFfmpegNote.Visible = false;    // its text is parsed into the table (BuildPlaceholders)
             layoutScale = k;
 
@@ -620,7 +643,7 @@ namespace gInk
             foreach (Control c in tabPage2.Controls)
                 if (Array.IndexOf(penOptions, c) < 0) penTable.Add(c);
             int tableTop = penTable.Min(c => c.Top);
-            grpPens = section(tabPage2, "Pens", M, M, FULLW, 0);
+            grpPens = section(tabPage2, () => T.OptionsTabPens, M, M, FULLW, 0);
             int dyPens = S(TOP) - tableTop;
             foreach (Control c in penTable)
             {
@@ -634,7 +657,7 @@ namespace gInk
             PenPanel.Left = S(2);
             grpPens.Height = PenPanel.Bottom + S(10);
             int pensH = (int)Math.Round(grpPens.Height / k);
-            grpPenOptions = section(tabPage2, "Options", M, M + pensH + GAP, FULLW, 0);
+            grpPenOptions = section(tabPage2, () => T.MenuEntryOptions, M, M + pensH + GAP, FULLW, 0);
             put(grpPenOptions, InverseWheelCb, L, TOP);
             put(grpPenOptions, WidthAtPenSelCb, L + 330, TOP);
             put(grpPenOptions, Click4StrokeCb, L + 330, TOP + 40);
@@ -646,7 +669,9 @@ namespace gInk
             btSnapPath.Font = new Font(Anim.IconFamily, 10f);
             btSnapPath.Size = new Size(S(30), tbSnapPath.Height);
             btSnapPath.Top = tbSnapPath.Top;
-            toolTip.SetToolTip(btSnapPath, "Choose folder");
+            localizers.Add(() => toolTip.SetToolTip(btSnapPath, T.UiChooseFolder));
+
+            foreach (Action a in localizers) a();   // the layout below measures some of the captions
 
             // ---- Bar under the tabs: note + save (applies to every tab) ---------------------------
             int barTop = VideoTabCtrl.Bottom + S(8);
@@ -964,6 +989,7 @@ namespace gInk
                 return sin.Substring(0, i);
             }
 			this.Text = Root.Local.MenuEntryOptions + " - " + Theme.AppName;
+            foreach (Action a in localizers) a();
 			tabPage1.Text = Root.Local.OptionsTabGeneral;
 			tabPage2.Text = Root.Local.OptionsTabPens;
 			tabPage3.Text = Root.Local.OptionsTabHotkeys;
@@ -1192,7 +1218,7 @@ namespace gInk
             // the colour check boxes next to the font buttons had no caption
             foreach (var pair in new[] { Tuple.Create(DefaultFontColorCb, pboxDefaultFontColor), Tuple.Create(DefaultTagColorCb, pboxDefaultTagColor) })
             {
-                if (string.IsNullOrEmpty(pair.Item1.Text)) pair.Item1.Text = "Colour";
+                pair.Item1.Text = Root.Local.UiColour;
                 pair.Item2.Left = pair.Item1.Right + S(4);
                 pair.Item2.Top = pair.Item1.Top + (pair.Item1.Height - pair.Item2.Height) / 2;
             }

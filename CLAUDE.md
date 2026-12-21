@@ -17,12 +17,12 @@ git checkout -- src/BuildTimestamp.cs
 ```
 
 Output: `ppInk\ggInk.exe`. Always revert `src/BuildTimestamp.cs` after a build. Install with `install.ps1` / `install.cmd`.
-Tests live in `tests/ppInk.Tests`.
+Tests live in `tests/ppInk.Tests`; GitHub Actions (`.github/workflows/build.yml`) builds and runs them on Windows.
 
 ## Code map (short; full version in FORK_NOTES.md)
 
 - `src/Root.cs`: app state, pens, settings (ini), tray, hotkeys
-- `src/FormCollection.cs` (~8.4k lines): toolbar and ink overlay, tools, input events
+- `src/FormCollection.cs` (~6.1k lines) and `FormCollection.*.cs`: toolbar and ink overlay, tools, input events
 - `src/FormDisplay.cs`: stroke rendering overlay; `src/FormOptions.cs`: options dialog
 - `src/APIRest.cs`: local HTTP API (`ppInk/httpRequests.md`)
 - `ppInk/`: runtime folder and build output (DLLs, ini, `lang/*.txt`)

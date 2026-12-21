@@ -108,6 +108,79 @@ namespace gInk.Tests
             }
         }
 
+        public static void Colours_survive_save_and_load()
+        {
+            System.Drawing.Color c, read = System.Drawing.Color.FromArgb(128, 10, 20, 30);
+            var s = new Settings(20);
+            s.Custom("C", p => { if (Settings.TryColor(p, out c)) read = c; }, () => Settings.ArgbString(read));
+            var saved = s.Save(new[] { "C = 0,255,255,255" });
+            Assert.Equal("C = 128,10,20,30", saved[0]);
+            read = System.Drawing.Color.Transparent;
+            s.Load(new StringReader(saved[0]));
+            Assert.Equal(System.Drawing.Color.FromArgb(128, 10, 20, 30).ToArgb(), read.ToArgb());
+        }
+
+        public static void Colours_accept_names_and_refuse_garbage()
+        {
+            System.Drawing.Color c;
+            Assert.True(Settings.TryColor("Red", out c) && c.R == 255 && c.A == 255, "name");
+            Assert.True(Settings.TryColor("#102030", out c) && c.B == 0x30, "html");
+            Assert.True(!Settings.TryColor("", out c), "empty");
+            Assert.True(!Settings.TryColor("255,300,0,0", out c), "component out of range");
+            Assert.True(!Settings.TryColor("not a colour", out c), "garbage");
+        }
+
+        // ---------------- shipped files ----------------
+
+        static string Dist(string file) { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "ppInk", file); }
+
+        static Dictionary<string, string> Pairs(string file, bool upperKey)
+        {
+            var d = new Dictionary<string, string>();
+            using (var r = new StreamReader(file, System.Text.Encoding.UTF8))
+                foreach (var kv in IniFile.ReadPairs(r, upperKey))
+                    d[kv.Key] = kv.Value;
+            return d;
+        }
+
+        public static void Shipped_ini_files_hold_the_default_colours()
+        {
+            // saving only rewrites lines that exist, so a key missing from the shipped files is never kept
+            foreach (string f in new[] { "config.ini", "defaults.ini" })
+                foreach (string k in new[] { "TEXT_DEFAULT_COLOR", "NUMBER_DEFAULT_COLOR" })
+                {
+                    System.Drawing.Color c;
+                    string v;
+                    Assert.True(Pairs(Dist(f), true).TryGetValue(k, out v) && Settings.TryColor(v, out c), k + " in " + f);
+                }
+        }
+
+        public static void Language_files_match_the_english_one()
+        {
+            var en = Pairs(Dist("lang/en-us.txt"), false);
+            var problems = new List<string>();
+            foreach (string f in Directory.GetFiles(Dist("lang"), "*.txt"))
+                foreach (var kv in Pairs(f, false))
+                {
+                    string e, name = Path.GetFileName(f) + ":" + kv.Key;
+                    if (!kv.Key.StartsWith("ButtonNamePen") && kv.Key != "LanguageName" && typeof(Local).GetField(kv.Key) == null)
+                        problems.Add(name + " is not used");
+                    if (!en.TryGetValue(kv.Key, out e))
+                        continue;
+                    for (int i = 0; i < 4; i++)
+                        if (e.Contains("{" + i) != kv.Value.Contains("{" + i))
+                            problems.Add(name + " placeholder {" + i + "}");
+                    // these are split into the items of a list: the count matters
+                    if (kv.Key.EndsWith("Hints") || kv.Key == "UiSizes" || kv.Key == "OptionsZoomEnabled" || kv.Key == "OptionsHotKeySnapInPointerKeys")
+                        if (Count(e, "\\n") != Count(kv.Value, "\\n")) problems.Add(name + " line count");
+                    if (kv.Key == "TextFramingText" || kv.Key.StartsWith("List"))
+                        if (Count(e, ";") != Count(kv.Value, ";")) problems.Add(name + " item count");
+                }
+            Assert.True(problems.Count == 0, string.Join("; ", problems));
+        }
+
+        static int Count(string s, string what) { return s.Split(new[] { what }, StringSplitOptions.None).Length - 1; }
+
         // ---------------- HotkeyDetector ----------------
 
         class FakeKeys
@@ -239,6 +312,86 @@ namespace gInk.Tests
             while (h.TryUndo(out s)) n++;
             Assert.Equal(2, n, "capacity-1 undo steps");
             Assert.Equal(8, h.Current);
+        }
+
+        // ---------------- InkDocument (pages) ----------------
+
+        /// <summary>A document whose files are Ink kept in memory, with a marker file on disk.</summary>
+        class PageRig : IDisposable
+        {
+            public readonly Microsoft.Ink.Ink Ink = new Microsoft.Ink.Ink();
+            public readonly string Dir = Path.Combine(Path.GetTempPath(), "ggInkTests" + Guid.NewGuid().ToString("N")) + Path.DirectorySeparatorChar;
+            public readonly Dictionary<string, byte[]> Files = new Dictionary<string, byte[]>();
+            public readonly List<string> Errors = new List<string>();
+            public bool FailSave;
+            public readonly InkDocument Doc;
+
+            public PageRig()
+            {
+                Doc = new InkDocument(() => Ink)
+                {
+                    SaveFile = f => { if (FailSave) throw new IOException("disk full"); Files[f] = Ink.Save(); File.WriteAllText(f, "x"); },
+                    LoadFile = f =>
+                    {
+                        var i = new Microsoft.Ink.Ink();
+                        i.Load(Files[f]);
+                        if (i.Strokes.Count > 0) Ink.AddStrokesAtRectangle(i.Strokes, i.Strokes.GetBoundingBox());
+                    },
+                    ClearBoard = () => Ink.DeleteStrokes(),
+                    StrokesFolder = () => Dir,
+                    SaveFailed = f => Errors.Add("save"),
+                    LoadFailed = f => Errors.Add("load"),
+                };
+                Doc.Reset();
+            }
+
+            public void Draw(int x)
+            {
+                Ink.CreateStroke(new[] { new System.Drawing.Point(x, 0), new System.Drawing.Point(x + 500, 500) });
+                Doc.Checkpoint();
+            }
+
+            public void Dispose() { if (Directory.Exists(Dir)) Directory.Delete(Dir, true); }
+        }
+
+        public static void Pages_keep_their_strokes()
+        {
+            using (var r = new PageRig())
+            {
+                r.Draw(0); r.Draw(1000);
+                Assert.True(r.Doc.NextPage(), "next");      // also creates the missing folder
+                Assert.Equal(0, r.Ink.Strokes.Count, "new page is blank");
+                r.Draw(0);
+                Assert.True(r.Doc.PreviousPage(), "previous");
+                Assert.Equal(2, r.Ink.Strokes.Count, "first page is back");
+                Assert.Equal(0, r.Errors.Count, "no error");
+            }
+        }
+
+        public static void Page_that_can_not_be_saved_is_not_left()
+        {
+            using (var r = new PageRig { FailSave = true })
+            {
+                r.Draw(0);
+                Assert.True(!r.Doc.NextPage(), "refused");
+                Assert.Equal(1, r.Ink.Strokes.Count, "strokes kept");
+                Assert.Equal(0, r.Doc.PageIndex);
+                Assert.Equal(1, r.Doc.PageCount);
+                Assert.Equal("save", string.Join(",", r.Errors));
+            }
+        }
+
+        public static void Page_whose_file_is_lost_comes_back_from_memory()
+        {
+            using (var r = new PageRig())
+            {
+                r.Draw(0);
+                r.Doc.NextPage();
+                File.Delete(r.Doc.PageFile(0));
+                Assert.True(r.Doc.PreviousPage(), "previous");
+                Assert.Equal(1, r.Ink.Strokes.Count, "strokes restored");
+                Assert.Equal("load", string.Join(",", r.Errors));
+            }
         }
 
         // ---------------- ShapeTool ----------------

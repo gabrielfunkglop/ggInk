@@ -375,9 +375,7 @@ namespace gInk
         public double TextDlgHiddenOpacity = .1;
         public bool TextDlgHiddenModify = false;
         public Color DefaultFontColor = Color.Transparent;
-        public Color OriginalDefFontColor = Color.Transparent;
         public Color DefaultTagColor = Color.Transparent;
-        public Color OriginalDefTagColor = Color.Transparent;
 
         public int TextBackground = 0;
 
@@ -989,13 +987,6 @@ namespace gInk
                 st = st.Substring(0, 1);
             int.TryParse(st, out penid);
             return penid;
-        }
-
-        private static Color StringToColor(string colorStr)
-        {
-            TypeConverter cc = TypeDescriptor.GetConverter(typeof(Color));
-            var result = (Color)cc.ConvertFromString(colorStr);
-            return result;
         }
 
         private string FillImageStampFromConfig(string sPara, ref ClipArtData ImgStamp)

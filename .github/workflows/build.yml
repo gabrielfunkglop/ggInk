@@ -1,0 +1,52 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build ggInk
+        shell: pwsh
+        run: msbuild src\ppInk.csproj -nologo -v:m -p:Configuration=Release -p:Platform=x64 "-p:ReferencePath=$PWD\ppInk" -p:PostBuildEvent=
+      - name: Build the tests
+        run: msbuild tests\ppInk.Tests\ppInk.Tests.csproj -nologo -v:m
+      - name: Run the tests
+        run: tests\bin\ppInk.Tests.exe
+      # The portable app: unzip anywhere and run ggInk.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ggInk
+          path: |
+            ppInk/
+            license.txt
+            !ppInk/*.pdb
+
+  # A tag v* makes a draft release: nothing is public until someone publishes it on GitHub
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ggInk
+          path: ggInk
+      - run: zip -qr "ggInk-$TAG.zip" ggInk
+        env:
+          TAG: ${{ github.ref_name }}
+      - run: gh release create "$TAG" "ggInk-$TAG.zip" --repo "$GITHUB_REPOSITORY" --draft --title "ggInk $TAG" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

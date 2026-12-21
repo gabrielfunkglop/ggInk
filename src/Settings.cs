@@ -216,5 +216,26 @@ namespace gInk
 
         public static Color ArgbFrom(int[] v) { return Color.FromArgb(v[0], v[1], v[2], v[3]); }
         public static string ArgbString(Color c) { return JoinInts(c.A, c.R, c.G, c.B); }
+
+        /// <summary>"A,R,G,B" (what ArgbString writes), or a colour name / #RRGGBB typed by hand.</summary>
+        public static bool TryColor(string s, out Color c)
+        {
+            c = Color.Empty;
+            s = s.Trim();
+            if (s.Length == 0)
+                return false;
+            int[] v;
+            if (TryInts(s, 4, out v))
+            {
+                foreach (int i in v)
+                    if (i < 0 || i > 255)
+                        return false;
+                c = ArgbFrom(v);
+                return true;
+            }
+            try { c = ColorTranslator.FromHtml(s); }
+            catch { return false; }
+            return c.IsKnownColor || s.StartsWith("#");
+        }
     }
 }
